@@ -29,6 +29,8 @@ A Node.js 24+ Discord bot built with discord.js 14. It includes registration, ru
 
 The menus share 112 actions with the direct slash commands under `/points`, `/profile`, `/progress`, `/recap`, `/register`, `/rules`, `/trade`, `/war`, `/tcr`, and `/panel`. For example, `/points me` shows your points privately and `/register pending` opens the staff review queue.
 
+The menus share 112 actions with the direct slash commands under `/points`, `/profile`, `/progress`, `/recap`, `/register`, `/rules`, `/trade`, `/war`, `/tcr`, and `/panel`. For example, `/points me` shows your points privately and `/register pending` opens the staff review queue.
+
 Open **Server Settings → Neutral role** in `/admin` to select the server's Neutral Admin role. Discord server admins and Neutral Admins can run staff commands. Some settings require Discord server administrator or Manage Server permissions. See [the feature specification](SPEC.md) and [the live test checklist](TEST_CHECKLIST.md).
 
 Grind (`269168478278254592`), Ghost (`832827672287641630`), and MG (`1103379062891741205`) have full bot admin access in every server where they are members and the bot is installed. In `/admin`, pick members, roles, channels, and files using Discord's form controls. Enter the exact key for actions that ask for a panel, page, or another saved item.
