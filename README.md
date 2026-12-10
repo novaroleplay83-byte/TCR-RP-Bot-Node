@@ -41,6 +41,19 @@ Stop the old process and back up its SQLite database. Set `DATABASE_PATH` in `.e
 
 The Node.js version uses the existing migration versions, table names, and persistent button IDs. After switching, reopen any forms that were already open in Discord.
 
+## MongoDB backups
+
+The live bot uses SQLite. Set `MONGODB_URI` in `.env` or in your hosting environment to also keep database backups in MongoDB. Set `MONGODB_DATABASE` to select a database, or use the default `tcr_rp_bot`. Use a dedicated MongoDB database for each bot deployment.
+
+With MongoDB configured, the bot takes a consistent snapshot after startup and every hour while it is running. The `sqlite_backups` GridFS bucket keeps the seven most recent snapshots. The bot continues using its local database if a backup fails.
+
+```sh
+npm run db:backup
+npm run db:restore -- data/restored.db
+```
+
+Restore downloads the latest backup into a **new** SQLite file and checks its integrity. To run the bot on that restored data, stop it, set `DATABASE_PATH` to the restored file, and restart. Keep the original database until you have checked the restored data.
+
 ## Test locally
 
 ```bash

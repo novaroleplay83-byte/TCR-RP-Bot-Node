@@ -9,10 +9,13 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env bot.js",
     "sync:commands": "node --env-file-if-exists=.env bot.js --sync-commands",
+    "db:backup": "node --env-file-if-exists=.env mongo.js backup",
+    "db:restore": "node --env-file-if-exists=.env mongo.js restore",
     "test": "node --test"
   },
   "dependencies": {
+    "csv-parse": "6.2.1",
     "discord.js": "14.28.1",
-    "csv-parse": "6.2.1"
+    "mongodb": "7.10.0"
   }
 }

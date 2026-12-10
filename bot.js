@@ -16,6 +16,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { Database } from "./core/db.js";
 import { EventBus } from "./core/events.js";
+import { readMongoBackupConfig, startMongoBackups } from "./core/mongo_backup.js";
 import { PanelEngine } from "./core/panel_engine.js";
 import { CommandMenuControl, openCommandMenu } from "./core/command_menu.js";
 import { NotAuthorized, requireCommandAccess } from "./core/perms.js";
@@ -339,8 +340,15 @@ async function main() {
     return;
   }
   let instanceLock;
+  let stopBackups;
   let closing;
-  const stop = () => (closing ??= bot.close().finally(() => instanceLock?.close()));
+  const stop = () => (closing ??= bot.close().finally(async () => {
+    try {
+      await stopBackups?.();
+    } finally {
+      instanceLock?.close();
+    }
+  }));
   for (const signal of ["SIGINT", "SIGTERM"])
     process.once(signal, () => {
       void stop().catch(console.error);
@@ -359,6 +367,8 @@ async function main() {
         await bot.syncCommands(ready.application.id, COMMAND_GUILD_ID);
         bot.components.start();
         bot.scheduler.start();
+        const mongo = readMongoBackupConfig();
+        if (mongo) stopBackups = startMongoBackups(mongo);
         console.info(
           "Logged in as %s (%s servers)",
           ready.user.tag,
