@@ -301,6 +301,11 @@ function lockBotInstance(token) {
 }
 
 async function main() {
+  try {
+    process.loadEnvFile();
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
   const {
     DISCORD_TOKEN,
     DEV_GUILD_ID,
