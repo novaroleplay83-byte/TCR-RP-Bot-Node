@@ -181,7 +181,7 @@ export class Trades extends commands.GroupCog {
       description:
         "Trade channel, expiry hours and large-trade threshold (admin)",
       method: "setup_cmd",
-      permission: "staff",
+      permission: "admin",
       options: [
         { name: "channel", type: "Channel", required: false },
         {
@@ -204,14 +204,14 @@ export class Trades extends commands.GroupCog {
       name: "text",
       description: "Edit a wording key (opens a form) (admin)",
       method: "text",
-      permission: "staff",
+      permission: "admin",
       options: [{ name: "key", type: "String", required: true }],
     },
     {
       name: "texts",
       description: "List editable wording keys (admin)",
       method: "texts",
-      permission: "staff",
+      permission: "admin",
     },
   ];
   constructor(bot) {

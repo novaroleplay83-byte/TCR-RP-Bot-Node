@@ -165,7 +165,7 @@ export class Profiles extends commands.GroupCog {
       name: "fact_set",
       description: "Set a fact on a member's profile (admin)",
       method: "fact_set",
-      permission: "staff",
+      permission: "admin",
       options: [
         { name: "member", type: "User", required: true },
         { name: "key", type: "String", required: true },
@@ -177,7 +177,7 @@ export class Profiles extends commands.GroupCog {
       name: "fact_remove",
       description: "Remove a fact from a member's profile (admin)",
       method: "fact_remove",
-      permission: "staff",
+      permission: "admin",
       options: [
         { name: "member", type: "User", required: true },
         { name: "key", type: "String", required: true },
@@ -187,21 +187,21 @@ export class Profiles extends commands.GroupCog {
       name: "setup",
       description: "Turn auto-filled facts on or off (admin)",
       method: "setup_cmd",
-      permission: "staff",
+      permission: "admin",
       options: [{ name: "auto_fill", type: "Boolean", required: true }],
     },
     {
       name: "text",
       description: "Edit a wording key (opens a form) (admin)",
       method: "text",
-      permission: "staff",
+      permission: "admin",
       options: [{ name: "key", type: "String", required: true }],
     },
     {
       name: "texts",
       description: "List editable wording keys (admin)",
       method: "texts",
-      permission: "staff",
+      permission: "admin",
     },
   ];
   constructor(bot) {

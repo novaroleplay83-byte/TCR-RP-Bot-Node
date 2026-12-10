@@ -1,4 +1,5 @@
 import {
+  ApplicationCommandOptionType,
   ApplicationCommandType,
   ApplicationIntegrationType,
   Client,
@@ -36,7 +37,26 @@ const commandMenus = [
   { name: "rp", description: "Open the player menu" },
   { name: "admin", description: "Open the administration menu" },
 ];
-const legacyGuildCommands = new Set(["rp", "admin", "adminpanel"]);
+const slashGroupNames = new Map([
+  ["server", "tcr"],
+  ["panels", "panel"],
+  ["registration", "register"],
+]);
+
+function slashGroupName({ commandGroup: { name } }) {
+  return slashGroupNames.get(name) ?? name;
+}
+
+function slashOption({ name, type, description = name, required = false, autocomplete, ...constraints }) {
+  return {
+    ...constraints,
+    name,
+    type: ApplicationCommandOptionType[type],
+    description,
+    required,
+    ...(autocomplete && { autocomplete: true }),
+  };
+}
 
 function commandRoot(command) {
   return command.permission ? "adminpanel" : "rp";
@@ -134,7 +154,19 @@ export class RPBot extends Client {
       contexts: [InteractionContextType.Guild],
       integration_types: [ApplicationIntegrationType.GuildInstall],
     };
-    return commandMenus.map((command) => ({
+    const groups = [...this.slashCommands.values()].map((group) => ({
+      name: slashGroupName(group),
+      description: group.commandGroup.description,
+      options: group.slashCommands.map(({ name, description, options = [] }) => ({
+        name,
+        description,
+        type: ApplicationCommandOptionType.Subcommand,
+        options: options
+          .map(slashOption)
+          .sort((a, b) => Number(b.required) - Number(a.required)),
+      })),
+    }));
+    return [...commandMenus, ...groups].map((command) => ({
       ...command,
       ...scope,
       type: ApplicationCommandType.ChatInput,
@@ -146,9 +178,8 @@ export class RPBot extends Client {
     const route = guildId
       ? Routes.applicationGuildCommands(applicationId, guildId)
       : Routes.applicationCommands(applicationId);
-    const commands = await this.rest.put(route, {
-      body: this.commandDefinitions(),
-    });
+    const body = this.commandDefinitions();
+    const commands = await this.rest.put(route, { body });
     console.info(
       "Refreshed slash commands in %s: %s",
       guildId ? `server ${guildId}` : "global scope",
@@ -156,6 +187,7 @@ export class RPBot extends Client {
     );
 
     if (!guildId && legacyGuildId) {
+      const legacyGuildCommands = new Set(["adminpanel", ...body.map(({ name }) => name)]);
       const oldCommands = await this.rest.get(
         Routes.applicationGuildCommands(applicationId, legacyGuildId),
       );
@@ -196,12 +228,15 @@ export class RPBot extends Client {
           await openCommandMenu(interaction, raw.commandName === "admin" ? "admin" : "player");
           return;
         }
-        const group = this.slashCommands.get(raw.options.getSubcommandGroup());
+        const category = raw.options.getSubcommandGroup(false);
+        const group = category
+          ? this.slashCommands.get(category)
+          : [...this.slashCommands.values()].find((entry) => slashGroupName(entry) === raw.commandName);
         const commandName = raw.options.getSubcommand(false);
         const command = group?.slashCommands.find(
           (entry) => entry.name === commandName,
         );
-        if (!command || commandRoot(command) !== raw.commandName) {
+        if (!command || (category && commandRoot(command) !== raw.commandName)) {
           if (autocomplete) await raw.respond([]);
           return;
         }

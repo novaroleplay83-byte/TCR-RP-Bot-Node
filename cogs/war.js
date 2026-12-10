@@ -205,7 +205,7 @@ export class War extends commands.GroupCog {
       description:
         "Set the review and public channels, ceasefire length (admin)",
       method: "setup_cmd",
-      permission: "staff",
+      permission: "admin",
       options: [
         { name: "review_channel", type: "Channel", required: false },
         { name: "public_channel", type: "Channel", required: false },
@@ -222,7 +222,7 @@ export class War extends commands.GroupCog {
       name: "end",
       description: "End a war now and announce it (admin)",
       method: "end",
-      permission: "staff",
+      permission: "admin",
       options: [
         { name: "item_id", type: "Integer", required: true },
         { name: "reason", type: "String", required: false },
@@ -232,14 +232,14 @@ export class War extends commands.GroupCog {
       name: "text",
       description: "Edit a wording key (opens a form) (admin)",
       method: "text",
-      permission: "staff",
+      permission: "admin",
       options: [{ name: "key", type: "String", required: true }],
     },
     {
       name: "texts",
       description: "List editable wording keys (admin)",
       method: "texts",
-      permission: "staff",
+      permission: "admin",
     },
   ];
   constructor(bot) {

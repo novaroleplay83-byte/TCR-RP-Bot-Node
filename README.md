@@ -27,11 +27,13 @@ A Node.js 24+ Discord bot built with discord.js 14. It includes registration, ru
 | `/rp` | **My Realm** shows your nation, registration, points, and open trades | Use the shortcuts or choose any player category |
 | `/admin` | **Needs Review** shows pending applications and trades awaiting staff confirmation | Open either queue or choose any staff category |
 
+The menus share 112 actions with the direct slash commands under `/points`, `/profile`, `/progress`, `/recap`, `/register`, `/rules`, `/trade`, `/war`, `/tcr`, and `/panel`. For example, `/points me` shows your points privately and `/register pending` opens the staff review queue.
+
 Open **Server Settings → Neutral role** in `/admin` to select the server's Neutral Admin role. Discord server admins and Neutral Admins can run staff commands. Some settings require Discord server administrator or Manage Server permissions. See [the feature specification](SPEC.md) and [the live test checklist](TEST_CHECKLIST.md).
 
 Grind (`269168478278254592`), Ghost (`832827672287641630`), and MG (`1103379062891741205`) have full bot admin access in every server where they are members and the bot is installed. In `/admin`, pick members, roles, channels, and files using Discord's form controls. Enter the exact key for actions that ask for a panel, page, or another saved item.
 
-When updating an existing installation, restart the bot with the same Discord application. Startup replaces the old slash commands with the two menus. If an older version set `COMMAND_GUILD_ID`, keep that setting during the upgrade so the bot can remove the duplicate server commands.
+When updating an existing installation, restart the bot with the same Discord application to register the menus and slash command groups. If an older version set `COMMAND_GUILD_ID`, keep that setting during the upgrade so the bot can remove duplicate server commands.
 
 Run `npm run sync:commands` to refresh the Discord command list without restarting the bot. The script uses the same Discord application and registration scope settings as startup. Keep the bot running with `npm start` to respond to commands.
 

@@ -237,13 +237,13 @@ export class Recap extends commands.GroupCog {
       name: "levels",
       description: "Show the TCR level thresholds (admin)",
       method: "levels",
-      permission: "staff",
+      permission: "admin",
     },
     {
       name: "levels_set",
       description: "Set the points needed for a TCR level (admin)",
       method: "levels_set",
-      permission: "staff",
+      permission: "admin",
       options: [
         {
           name: "level",
@@ -265,14 +265,14 @@ export class Recap extends commands.GroupCog {
       name: "text",
       description: "Edit a wording key (opens a form) (admin)",
       method: "text",
-      permission: "staff",
+      permission: "admin",
       options: [{ name: "key", type: "String", required: true }],
     },
     {
       name: "texts",
       description: "List editable wording keys (admin)",
       method: "texts",
-      permission: "staff",
+      permission: "admin",
     },
   ];
   constructor(bot) {
