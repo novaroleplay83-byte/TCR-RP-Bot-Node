@@ -25,7 +25,7 @@ import { discord } from "../runtime/discord.js";
 import { staff_only } from "./perms.js";
 import { ui } from "../runtime/discord.js";
 
-/** /panel admin commands + modals (core extension, loaded by bot.py). Admin / Neutral Admin only. */
+/** Panel commands and modals for admins and Neutral Admins. */
 
 export const MAX_IMPORT_BYTES = 200000;
 export function _ok(msg) {
@@ -91,7 +91,7 @@ export class PageModal extends ui.Modal {
     }
     await interaction.response.send_message(
       _ok(
-        `Page \`${asText(this.panel)}/${asText(this.key)}\` saved. Use \`/panel refresh\` to update posted copies.`,
+        `Page \`${asText(this.panel)}/${asText(this.key)}\` saved. Use \`/adminpanel panels refresh\` to update posted copies.`,
       ),
       { ephemeral: true },
     );
@@ -193,7 +193,7 @@ export class ButtonModal extends ui.Modal {
       }
     }
     await interaction.response.send_message(
-      _ok(msg + " Use `/panel refresh` to update posted copies."),
+      _ok(msg + " Use `/adminpanel panels refresh` to update posted copies."),
       { ephemeral: true },
     );
   }
@@ -279,7 +279,7 @@ export class SettingsModal extends ui.Modal {
 }
 
 export class PanelAdmin extends commands.GroupCog {
-  static commandGroup = { name: "panel", description: "Manage TCR panels" };
+  static commandGroup = { name: "panels", description: "Manage TCR panels" };
   static slashCommands = [
     {
       name: "create",
@@ -474,7 +474,7 @@ export class PanelAdmin extends commands.GroupCog {
     },
     {
       name: "button_edit",
-      description: "Edit a button by id (see /panel buttons)",
+      description: "Edit a button by id (see /adminpanel panels buttons)",
       method: "button_edit",
       permission: "staff",
       options: [{ name: "button_id", type: "Integer", required: true }],
@@ -625,7 +625,8 @@ export class PanelAdmin extends commands.GroupCog {
       );
     }
     await interaction.response.send_message(
-      [...iterable(lines)].join("\n") || "No panels yet. Use `/panel create`.",
+      [...iterable(lines)].join("\n") ||
+        "No panels yet. Use `/adminpanel panels create`.",
       { ephemeral: true },
     );
   }
@@ -944,7 +945,7 @@ export class PanelAdmin extends commands.GroupCog {
     }
     await interaction.followup.send(
       _ok(
-        `Imported panel \`${asText(key)}\`. Use \`/panel refresh\` to update posted copies.`,
+        `Imported panel \`${asText(key)}\`. Use \`/adminpanel panels refresh\` to update posted copies.`,
       ),
       { ephemeral: true },
     );

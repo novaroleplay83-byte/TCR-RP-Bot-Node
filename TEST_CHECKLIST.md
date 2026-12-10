@@ -13,16 +13,16 @@ Run `npm test` to check command registration data, button routing, events, timer
 
 ## 3. Slash commands
 
-- [ ] `/panel`, `/tcr`, `/register`, `/rules`, `/war`, `/trade`, `/points`, `/profile`, `/progress`, `/recap` all appear.
+- [ ] Discord lists `/rp` and `/adminpanel` with their feature categories.
 - [ ] A non-admin cannot run staff commands (expect the "admins and Neutral Admins only" message).
-- [ ] Neutral Admin can run staff commands; Admin-only ones (`/war setup`, `/points settings`) refuse it.
+- [ ] Neutral Admin can run staff commands; Admin-only ones (`/adminpanel war setup`, `/adminpanel points settings`) refuse it.
 
 ## 4. Persistent buttons (the important part)
 
 - [ ] Post a war request. Click **Approve** / **Deny** labels read correctly.
 - [ ] Restart the bot. Click the same review button again: it still responds (and refuses an already-decided item).
 - [ ] Post a trade offer. Accept/Decline/Cancel show their labels. Restart. Accept still works for the recipient only.
-- [ ] Change a label with `/war text btn_approve` (or `/trade text btn_accept`) and post a new message: the new label shows.
+- [ ] Change a label with `/adminpanel war text btn_approve` (or `/rp trade text btn_accept`) and post a new message: the new label shows.
 
 ## 5. Timers
 
@@ -39,9 +39,9 @@ Run `npm test` to check command registration data, button routing, events, timer
 
 ## 7. Modals and layouts
 
-- [ ] `/trade offer`, `/profile bio`, `/profile diary_add`, `/points settings`, `/recap map_add` open forms and save.
+- [ ] `/rp trade offer`, `/rp profile bio`, `/rp profile diary_add`, `/adminpanel points settings`, `/adminpanel recap map_add` open forms and save.
 - [ ] Components V2 panels render: banner, progress bar, buttons, footer.
-- [ ] `/profile view` on a hidden profile is visible only to its owner and admins.
+- [ ] `/rp profile view` on a hidden profile is visible only to its owner and admins.
 
 ## 8. Known gaps (not yet built, not bugs)
 

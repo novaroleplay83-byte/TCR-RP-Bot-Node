@@ -20,7 +20,16 @@ A Node.js 24+ Discord bot built with discord.js 14. It includes registration, ru
    npm start
    ```
 
-Use `/tcr neutral_role` to select the server's Neutral Admin role. Use the feature-specific setup commands to select review, trade, public, and leaderboard channels. See [the feature specification](SPEC.md) and [the live test checklist](TEST_CHECKLIST.md).
+## Command categories
+
+| Command | Categories | Examples |
+|---|---|---|
+| `/rp` | Registration, rules, profiles, points, progress, recaps, trades, diplomacy | `/rp registration apply`, `/rp rules show`, `/rp points board` |
+| `/adminpanel` | Server settings, panels, and staff actions for each feature | `/adminpanel server neutral_role`, `/adminpanel panels create`, `/adminpanel points award` |
+
+Use `/adminpanel server neutral_role` to select the server's Neutral Admin role. Discord server admins and Neutral Admins can run staff commands. Some settings require Discord server administrator or Manage Server permissions. See [the feature specification](SPEC.md) and [the live test checklist](TEST_CHECKLIST.md).
+
+When updating an existing installation, restart the bot with the same Discord application and command registration scope. Startup replaces the old top-level commands in that scope. Global and test server commands register separately.
 
 ## Switching from the Python bot
 

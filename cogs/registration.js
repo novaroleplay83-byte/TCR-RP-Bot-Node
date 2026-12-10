@@ -41,7 +41,7 @@ import { ui } from "../runtime/discord.js";
 /**
  * Registration: players rank nation choices, staff approve, the bot assigns role + nickname prefix.
  *
- * COMMANDS (group /register)
+ * COMMANDS (categories /rp registration and /adminpanel registration)
  *   Players : apply, status, cancel
  *   Staff   : pending, approve <request> [nation], deny <request> [reason], reset <user>,
  *             setup [review_channel] [max_choices] [is_open] [prefix_format],
@@ -68,7 +68,7 @@ import { ui } from "../runtime/discord.js";
  *   registration_settings, registration_texts, registration_nations, registration_requests
  *
  * All user-facing wording lives in registration_texts (seeded with defaults, edited with
- * /register text); nation names, tags, capacities and roles live in registration_nations.
+ * /adminpanel registration text); nation names, tags, capacities and roles live in registration_nations.
  * Limit: 25 nations per guild (a Discord select menu holds 25 options).
  */
 
@@ -94,7 +94,7 @@ export const DEFAULT_TEXTS = {
     "Your request was submitted. You will get a message once staff decide.",
   closed_msg: "Registration is closed right now.",
   already_pending_msg:
-    "You already have a pending request. Cancel it first with `/register cancel`.",
+    "You already have a pending request. Cancel it first with `/rp registration cancel`.",
   already_registered_msg:
     "You are already registered with **{nation}**. Ask staff if you need a change.",
   need_first_choice_msg: "Please pick at least your first choice.",
@@ -290,7 +290,7 @@ export function parse_nation_file(raw, filename) {
 
 export class Registration extends commands.GroupCog {
   static commandGroup = {
-    name: "register",
+    name: "registration",
     description: "Choose and get approved for a nation",
   };
   static slashCommands = [
@@ -321,7 +321,7 @@ export class Registration extends commands.GroupCog {
           name: "request",
           type: "Integer",
           required: true,
-          description: "Request number from /register pending",
+          description: "Request number from /adminpanel registration pending",
         },
         {
           name: "nation",
@@ -874,18 +874,16 @@ export class Registration extends commands.GroupCog {
         return;
       }
       choices = loads(req["choices"]);
-      await channel
-        .get_partial_message(req["review_message_id"])
-        .edit({
-          view: await this._review_view(
-            guild.id,
-            req["id"],
-            req["user_id"],
-            choices,
-            status_line,
-            { live: false },
-          ),
-        });
+      await channel.get_partial_message(req["review_message_id"]).edit({
+        view: await this._review_view(
+          guild.id,
+          req["id"],
+          req["user_id"],
+          choices,
+          status_line,
+          { live: false },
+        ),
+      });
     } catch (error) {
       if (isInstance(error, discord.HTTPException)) {
         log.warning(
@@ -1387,7 +1385,7 @@ Nickname format: \`${asText(cfg["prefix_format"])}\``,
     await this.say(
       interaction,
       [...iterable(lines)].join("\n") ||
-        "No nations yet. Use `/register nation_add`.",
+        "No nations yet. Use `/adminpanel registration nation_add`.",
     );
   }
   async nation_add(interaction) {
@@ -1474,7 +1472,7 @@ Nickname format: \`${asText(cfg["prefix_format"])}\``,
     if (!contains(DEFAULT_TEXTS, key)) {
       return await this.say(
         interaction,
-        "Unknown key. Use `/register texts` to list keys.",
+        "Unknown key. Use `/adminpanel registration texts` to list keys.",
         { error: true },
       );
     }

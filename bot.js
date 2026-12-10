@@ -26,6 +26,18 @@ import {
 import { setup as setupPanel } from "./core/panel_admin.js";
 import { setup as setupSettings } from "./core/settings.js";
 
+const commandRoots = [
+  { name: "rp", description: "Player commands for The Celestial Realm" },
+  {
+    name: "adminpanel",
+    description: "Server configuration and role-play moderation",
+  },
+];
+
+function commandRoot(command) {
+  return command.permission ? "adminpanel" : "rp";
+}
+
 export class RPBot extends Client {
   constructor(databasePath, devGuildId) {
     super({
@@ -114,69 +126,82 @@ export class RPBot extends Client {
   }
 
   commandDefinitions() {
-    return [...this.slashCommands.values()].map(
-      ({ commandGroup, slashCommands }) => ({
-        ...commandGroup,
+    return commandRoots.map((root) => {
+      const groups = [];
+      for (const {
+        commandGroup,
+        slashCommands,
+      } of this.slashCommands.values()) {
+        const commands = slashCommands.filter(
+          (command) => commandRoot(command) === root.name,
+        );
+        if (commands.length === 0) continue;
+        groups.push({
+          ...commandGroup,
+          type: ApplicationCommandOptionType.SubcommandGroup,
+          options: commands.map(({ name, description, options = [] }) => ({
+            name,
+            description,
+            type: ApplicationCommandOptionType.Subcommand,
+            options: options.map((option) => ({
+              ...commandOption(option),
+              type: ApplicationCommandOptionType[option.type],
+            })),
+          })),
+        });
+      }
+      return {
+        ...root,
         type: ApplicationCommandType.ChatInput,
         ...(this.devGuildId
           ? {}
           : { contexts: [InteractionContextType.Guild] }),
-        options: slashCommands.map(({ name, description, options = [] }) => ({
-          name,
-          description,
-          type: ApplicationCommandOptionType.Subcommand,
-          options: options.map((option) => ({
-            ...commandOption(option),
-            type: ApplicationCommandOptionType[option.type],
-          })),
-        })),
-      }),
-    );
+        options: groups,
+      };
+    });
   }
 
   async handleInteraction(raw) {
     let cog;
     let interaction;
     try {
-      if (raw.isChatInputCommand() || raw.isAutocomplete()) {
-        const group = this.slashCommands.get(raw.commandName);
-        if (!group) return;
-        cog = group.cog;
-        const commandName = raw.options.getSubcommand();
-        const command = group.slashCommands.find(
+      const autocomplete = raw.isAutocomplete();
+      if (raw.isChatInputCommand() || autocomplete) {
+        const group = this.slashCommands.get(raw.options.getSubcommandGroup());
+        const commandName = raw.options.getSubcommand(false);
+        const command = group?.slashCommands.find(
           (entry) => entry.name === commandName,
         );
-        if (!command) return;
+        if (!command || commandRoot(command) !== raw.commandName) {
+          if (autocomplete) await raw.respond([]);
+          return;
+        }
+        cog = group.cog;
         const options = command.options ?? [];
 
-        if (raw.isAutocomplete()) {
-          const focused = raw.options.getFocused(true);
-          const method = options.find(
-            (option) => option.name === focused.name,
-          )?.autocomplete;
-          if (!method) return raw.respond([]);
-          const namespace = Object.fromEntries(
-            raw.options.data[0].options.map((option) => [
-              option.name,
-              option.value,
-            ]),
-          );
-          interaction = this.components.adapt(raw, this, namespace);
-          if (command.permission === "admin")
-            await admin_only().predicate(interaction);
-          if (command.permission === "staff")
-            await staff_only().predicate(interaction);
-          const choices = await cog[method](interaction, focused.value);
-          return raw.respond(choices.slice(0, 25));
-        }
-
-        interaction = this.components.adapt(raw, this);
+        const namespace = autocomplete
+          ? Object.fromEntries(
+              options.map(({ name }) => [name, raw.options.get(name)?.value]),
+            )
+          : undefined;
+        interaction = this.components.adapt(raw, this, namespace);
         if (!raw.guildId)
           throw new NotAuthorized("Use this command in a server.");
         if (command.permission === "admin")
           await admin_only().predicate(interaction);
         if (command.permission === "staff")
           await staff_only().predicate(interaction);
+        if (autocomplete) {
+          const focused = raw.options.getFocused(true);
+          const method = options.find(
+            ({ name }) => name === focused.name,
+          )?.autocomplete;
+          const choices = method
+            ? await cog[method](interaction, focused.value)
+            : [];
+          await raw.respond(choices.slice(0, 25));
+          return;
+        }
         const values = await Promise.all(
           options.map((option) => optionValue(raw, option, this.components)),
         );

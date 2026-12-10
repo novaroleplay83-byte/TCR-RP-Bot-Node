@@ -215,7 +215,7 @@ export class PanelStore {
       title: hasValue(slice(title.trim(), 0, 100))
         ? slice(title.trim(), 0, 100)
         : key,
-      body: "Edit this page with `/panel page_edit`.",
+      body: "Edit this page with `/adminpanel panels page_edit`.",
     });
     return panel_id;
   }

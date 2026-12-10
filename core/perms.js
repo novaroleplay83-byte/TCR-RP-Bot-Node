@@ -8,7 +8,7 @@ import { hasValue, isInstance, iterable } from "../runtime/values.js";
  * * Admin         = Discord Administrator or Manage Server permission.
  * * Neutral Admin = a Discord role created and assigned BY HAND by the server
  *                   owner. The bot never creates or assigns it. It is found by the
- *                   role id stored in guild_settings (set with /tcr neutral_role),
+ *                   role id stored in guild_settings (set with /adminpanel server neutral_role),
  *                   falling back to a role literally named "Neutral Admin".
  */
 

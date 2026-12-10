@@ -62,7 +62,7 @@ import { ui } from "../runtime/discord.js";
  * TABLES (namespace "progress")
  *   progress_tracks, progress_values, progress_timeline, progress_texts
  *
- * Surprise mode: exact values appear only in the ephemeral /progress view for the player themselves.
+ * Surprise mode: exact values appear only in the ephemeral /rp progress view for the player themselves.
  * Panels and public cards show masked values. Staff see everything.
  * Limits: 10 tracks per guild, 300 timeline entries per view.
  */
@@ -100,7 +100,7 @@ export const DEFAULT_TEXTS = {
   not_staff_msg: "Only staff can do that.",
   text_saved: "Text `{key}` saved.",
   text_reset: "Text `{key}` reset to its default.",
-  unknown_text: "Unknown key. Use `/progress texts` to list keys.",
+  unknown_text: "Unknown key. Use `/adminpanel progress texts` to list keys.",
   posted_msg: "Posted: {url}",
   bar_empty: "No progress yet",
 };
@@ -698,7 +698,7 @@ ${asText(page.body)}`,
     await notice(
       interaction,
       [...iterable(lines)].join("\n") ||
-        "No tracks yet. Use `/progress track_add`.",
+        "No tracks yet. Use `/adminpanel progress track_add`.",
     );
   }
   async add(interaction, track, user, amount, note = null, secret = false) {

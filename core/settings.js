@@ -5,12 +5,12 @@ import { commands } from "../runtime/discord.js";
 import { discord } from "../runtime/discord.js";
 
 /**
- * /tcr settings (core extension). The Neutral Admin role is created and assigned BY HAND
+ * /adminpanel server settings (core extension). The Neutral Admin role is created and assigned BY HAND
  * in Discord; here an admin only tells the bot which role it is.
  */
 
 export class Settings extends commands.GroupCog {
-  static commandGroup = { name: "tcr", description: "TCR bot settings" };
+  static commandGroup = { name: "server", description: "TCR bot settings" };
   static slashCommands = [
     {
       name: "neutral_role",

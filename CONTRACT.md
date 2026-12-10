@@ -10,7 +10,7 @@ Use `bot.db.execute`, `fetchone`, `fetchall`, `fetchval`, and `transaction` for 
 
 ## Commands and components
 
-Set `commandGroup` and `slashCommands` on the feature class. Individual command entries specify a name, description, method, options, and optional permission. Use `"staff"` for Discord server admins and Neutral Admins, or `"admin"` for server admins. Review buttons and modals must check any permissions needed for their callback.
+Set `commandGroup` and `slashCommands` on the feature class. The group name becomes the feature category under `/rp` or `/adminpanel`. Each entry specifies a name, description, method, options, and optional permission. Player commands belong under `/rp`. Use `"staff"` for Discord server admins and Neutral Admins, or `"admin"` for server admins. Either permission sends the command to `/adminpanel`. Review buttons and modals check the permissions needed for their callbacks.
 
 Persistent messages use `tcr:` custom IDs. A component class with a unique template can register itself through `bot.add_dynamic_items` in `cog_load`. Components that hold temporary form state expire in memory.
 

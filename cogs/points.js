@@ -86,10 +86,10 @@ export const DEFAULT_TEXTS = {
   settings_saved: "Points settings saved.",
   text_saved: "Text `{key}` saved.",
   text_reset: "Text `{key}` reset to its default.",
-  unknown_text: "Unknown key. Use `/points texts` to list keys.",
+  unknown_text: "Unknown key. Use `/adminpanel points texts` to list keys.",
   posted_msg: "Posted: {url}",
   no_channel:
-    "No leaderboard channel is set. Use `/points settings` after setting one with `/points channel`.",
+    "Choose a leaderboard channel when running `/adminpanel points post`.",
   reason_long: "Reasons are limited to {max} characters.",
 };
 export class Points extends commands.GroupCog {

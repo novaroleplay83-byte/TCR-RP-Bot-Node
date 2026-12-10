@@ -4,7 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { test } from "node:test";
-import { ApplicationCommandManager, MessageFlags } from "discord.js";
+import {
+  ApplicationCommandManager,
+  ApplicationCommandOptionType,
+  CommandInteractionOptionResolver,
+  GuildMember,
+  MessageFlags,
+  PermissionsBitField,
+} from "discord.js";
 import { RPBot } from "../bot.js";
 import { export_panel, import_panel } from "../core/panel_engine.js";
 import { is_staff, set_neutral_role_id } from "../core/perms.js";
@@ -67,32 +74,73 @@ function readText(components) {
     .join("\n");
 }
 
-test("startup prepares every group, command option and persistent component ID", async (t) => {
+function commandOptions(bot, category, command, options = []) {
+  return new CommandInteractionOptionResolver(bot, [
+    {
+      type: ApplicationCommandOptionType.SubcommandGroup,
+      name: category,
+      options: [
+        {
+          type: ApplicationCommandOptionType.Subcommand,
+          name: command,
+          options,
+        },
+      ],
+    },
+  ]);
+}
+
+test("startup registers two categorized command roots and every persistent component ID", async (t) => {
   const bot = await withBot(t);
-  const groups = bot
+  const roots = bot
     .commandDefinitions()
     .map((command) => ApplicationCommandManager.transformCommand(command));
-  assert.deepEqual(groups.map((group) => group.name).sort(), [
-    "panel",
+  assert.deepEqual(
+    roots.map((root) => root.name),
+    ["rp", "adminpanel"],
+  );
+  const categories = [
     "points",
     "profile",
     "progress",
     "recap",
-    "register",
+    "registration",
     "rules",
-    "tcr",
     "trade",
     "war",
-  ]);
-  const names = groups.flatMap((group) =>
-    group.options.map((command) => group.name + " " + command.name),
+  ];
+  assert.deepEqual(roots[0].options.map(({ name }) => name).sort(), categories);
+  assert.deepEqual(
+    roots[1].options.map(({ name }) => name).sort(),
+    ["panels", ...categories, "server"].sort(),
   );
+  const paths = (root) =>
+    root.options.flatMap((group) =>
+      group.options.map(
+        (command) => `/${root.name} ${group.name} ${command.name}`,
+      ),
+    );
+  assert.equal(paths(roots[0]).length, 25);
+  assert.equal(paths(roots[1]).length, 87);
+  const names = roots.flatMap(paths);
   assert.equal(names.length, 112);
   assert.equal(new Set(names).size, names.length);
-  for (const group of groups) {
+  for (const name of [
+    "/rp registration apply",
+    "/rp profile bio",
+    "/adminpanel registration approve",
+    "/adminpanel panels page_edit",
+    "/adminpanel server neutral_role",
+  ]) {
+    assert.ok(names.includes(name));
+  }
+  for (const group of roots.flatMap((root) => root.options)) {
+    assert.equal(group.type, ApplicationCommandOptionType.SubcommandGroup);
+    assert.ok(group.options.length > 0);
     assert.ok(group.description.length <= 100);
     assert.ok(group.options.length <= 25);
     for (const command of group.options) {
+      assert.equal(command.type, ApplicationCommandOptionType.Subcommand);
       assert.ok(command.description.length <= 100);
       assert.ok(
         command.options.every(
@@ -490,8 +538,8 @@ test("slash dispatch opens a modal and sends its submission to the right feature
   await bot.handleInteraction({
     ...base,
     isChatInputCommand: () => true,
-    commandName: "profile",
-    options: { getSubcommand: () => "bio" },
+    commandName: "rp",
+    options: commandOptions(bot, "profile", "bio"),
     showModal: (body) => {
       modal = body;
     },
@@ -519,4 +567,80 @@ test("slash dispatch opens a modal and sends its submission to the right feature
     "Across the mountains",
   );
   assert.ok(replies[0].flags & MessageFlags.Ephemeral);
+});
+
+test("staff command categories preserve permissions and nested autocomplete", async (t) => {
+  const bot = await withBot(t);
+  await bot.panels.store.create_panel(GUILD_ID, "guide", "Guide");
+  await bot.panels.store.add_page(GUILD_ID, "guide", "overview");
+  await set_neutral_role_id(bot.db, GUILD_ID, NEUTRAL_ROLE);
+
+  const rawGuild = { id: String(GUILD_ID), ownerId: "123456789012345679" };
+  const user = { id: String(PLAYER), username: "Player" };
+  const neutral = Object.create(GuildMember.prototype, {
+    id: { value: user.id },
+    user: { value: user },
+    guild: { value: rawGuild },
+    permissions: { value: new PermissionsBitField(0n) },
+    roles: {
+      value: {
+        cache: new Map([
+          [
+            String(NEUTRAL_ROLE),
+            { id: String(NEUTRAL_ROLE), name: "Neutral Admin" },
+          ],
+        ]),
+      },
+    },
+  });
+  const replies = [];
+  const base = {
+    guild: rawGuild,
+    guildId: rawGuild.id,
+    user,
+    commandName: "adminpanel",
+    isChatInputCommand: () => true,
+    isAutocomplete: () => false,
+    reply: (payload) => replies.push(payload),
+  };
+  await bot.handleInteraction({
+    ...base,
+    options: commandOptions(bot, "panels", "list"),
+  });
+  assert.match(replies.at(-1).content, /admins and Neutral Admins only/);
+  assert.ok(replies.at(-1).flags & MessageFlags.Ephemeral);
+
+  await bot.handleInteraction({
+    ...base,
+    member: neutral,
+    options: commandOptions(bot, "server", "settings"),
+  });
+  assert.match(replies.at(-1).content, /server admins only/);
+
+  const autocomplete = {
+    ...base,
+    isChatInputCommand: () => false,
+    isAutocomplete: () => true,
+    options: commandOptions(bot, "panels", "page_edit", [
+      {
+        type: ApplicationCommandOptionType.String,
+        name: "panel",
+        value: "guide",
+      },
+      {
+        type: ApplicationCommandOptionType.String,
+        name: "page",
+        value: "over",
+        focused: true,
+      },
+    ]),
+    respond: async (choices) => replies.push(choices),
+  };
+  await bot.handleInteraction(autocomplete);
+  assert.deepEqual(replies.at(-1), []);
+  await bot.handleInteraction({ ...autocomplete, member: neutral });
+  assert.deepEqual(
+    replies.at(-1).map(({ value }) => value),
+    ["overview"],
+  );
 });
