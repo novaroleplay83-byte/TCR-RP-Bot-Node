@@ -1,0 +1,522 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { test } from "node:test";
+import { ApplicationCommandManager, MessageFlags } from "discord.js";
+import { RPBot } from "../bot.js";
+import { export_panel, import_panel } from "../core/panel_engine.js";
+import { is_staff, set_neutral_role_id } from "../core/perms.js";
+import { parse_nation_file } from "../cogs/registration.js";
+import { ApplyView } from "../ui/registration_ui.js";
+
+const GUILD_ID = 123456789012345678n;
+const PLAYER = 222222222222222222n;
+const NEUTRAL_ROLE = 555555555555555555n;
+const guild = {
+  id: GUILD_ID,
+  name: "The Celestial Realm",
+  get_channel: () => null,
+  get_member: () => null,
+};
+
+function member(id = PLAYER, roles = [], admin = false) {
+  return {
+    member: true,
+    id,
+    roles,
+    name: "Player",
+    display_name: "Player",
+    mention: `<@${id}>`,
+    guild,
+    guild_permissions: { administrator: admin, manage_guild: admin },
+  };
+}
+
+async function withBot(t, path = ":memory:") {
+  const bot = new RPBot(path);
+  await bot.load();
+  t.after(() => bot.close());
+  return bot;
+}
+
+function mockInteraction(user = member()) {
+  const replies = [];
+  const interaction = {
+    guild_id: GUILD_ID,
+    guild,
+    user,
+    channel_id: 10,
+    response: {
+      is_done: () => replies.length > 0,
+      send_message: (...args) => replies.push(args),
+      edit_message: (...args) => replies.push(args),
+      defer: () => {},
+    },
+    followup: { send: (...args) => replies.push(args) },
+  };
+  return { interaction, replies };
+}
+
+function readText(components) {
+  return components
+    .flatMap((node) =>
+      node.content ? [node.content] : readText(node.components ?? []),
+    )
+    .join("\n");
+}
+
+test("startup prepares every group, command option and persistent component ID", async (t) => {
+  const bot = await withBot(t);
+  const groups = bot
+    .commandDefinitions()
+    .map((command) => ApplicationCommandManager.transformCommand(command));
+  assert.deepEqual(groups.map((group) => group.name).sort(), [
+    "panel",
+    "points",
+    "profile",
+    "progress",
+    "recap",
+    "register",
+    "rules",
+    "tcr",
+    "trade",
+    "war",
+  ]);
+  const names = groups.flatMap((group) =>
+    group.options.map((command) => group.name + " " + command.name),
+  );
+  assert.equal(names.length, 112);
+  assert.equal(new Set(names).size, names.length);
+  for (const group of groups) {
+    assert.ok(group.description.length <= 100);
+    assert.ok(group.options.length <= 25);
+    for (const command of group.options) {
+      assert.ok(command.description.length <= 100);
+      assert.ok(
+        command.options.every(
+          (option) => option.type && option.name.length <= 32,
+        ),
+      );
+      const firstOptional = command.options.findIndex(
+        (option) => !option.required,
+      );
+      if (firstOptional >= 0)
+        assert.ok(
+          command.options
+            .slice(firstOptional)
+            .every((option) => !option.required),
+        );
+    }
+  }
+  for (const id of [
+    "tcr:pb:7",
+    "tcr:registration:a:3",
+    "tcr:trade:d:5",
+    "tcr:war:wa:9",
+  ]) {
+    assert.equal(
+      [...bot.dynamicItems].filter((item) => item.template.test(id)).length,
+      1,
+    );
+  }
+});
+
+test("events feed profile facts and open recap statistics with precise Discord IDs", async (t) => {
+  const { db, events } = await withBot(t);
+  db.execute(
+    "INSERT INTO recap_events (guild_id, name, status, started_at) VALUES (?, 'Test', 'open', 0)",
+    [GUILD_ID],
+  );
+  const user_id = PLAYER;
+  await events.publish("registration_approved", GUILD_ID, {
+    user_id,
+    nation_name: "Ardent",
+  });
+  await events.publish("points_changed", GUILD_ID, {
+    user_id,
+    delta: 30,
+    total: 30,
+  });
+  await events.publish("points_win_recorded", GUILD_ID, { user_id, wins: 1 });
+  await events.publish("trade_completed", GUILD_ID, {
+    proposer_id: user_id,
+    recipient_id: 11,
+  });
+  await events.publish("war_declared", GUILD_ID, {
+    attacker: user_id,
+    defender: 12,
+    visibility: "public",
+  });
+  await events.publish("progress_completed", GUILD_ID, {
+    user_id,
+    track: "siege",
+    value: 5,
+    surprise: false,
+  });
+
+  const facts = db.fetchall(
+    "SELECT guild_id, user_id, key FROM profiles_facts WHERE guild_id = ? AND user_id = ?",
+    [GUILD_ID, PLAYER],
+  );
+  assert.ok(
+    facts.every((row) => row.guild_id === GUILD_ID && row.user_id === PLAYER),
+  );
+  assert.deepEqual(facts.map((row) => row.key).sort(), [
+    "last_trade",
+    "last_war",
+    "milestone:siege",
+    "nation",
+    "points",
+    "wins",
+  ]);
+  assert.deepEqual(
+    db
+      .fetchall(
+        "SELECT DISTINCT category FROM recap_event_stats ORDER BY category",
+      )
+      .map((row) => row.category),
+    ["milestones", "points", "registrations", "trades", "wars", "wins"],
+  );
+});
+
+test("existing database reopens and timers finish after a restart", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "tcr-rp-bot-"));
+  const path = join(root, "bot.db");
+  const first = new RPBot(path);
+  await first.load();
+  const { db, scheduler } = first;
+  const war = db.execute(
+    "INSERT INTO war_items (guild_id,kind,status,visibility,party_a,party_b,requester_id,summary,created_at) " +
+      "VALUES (?,'war','active','private',1,2,1,'x',0)",
+    [GUILD_ID],
+  );
+  const trade = db.execute(
+    "INSERT INTO trades_offers (guild_id,proposer_id,recipient_id,status,gives,wants,large,created_at) " +
+      "VALUES (?,1,2,'open','a','b',0,0)",
+    [GUILD_ID],
+  );
+  scheduler.schedule(GUILD_ID, "war", "ceasefire", {
+    delay: -5,
+    payload: { item_id: war },
+  });
+  scheduler.schedule(GUILD_ID, "trades", "expire", {
+    delay: -5,
+    payload: { offer_id: trade },
+  });
+  await first.close();
+
+  const second = new RPBot(path);
+  try {
+    await second.load();
+    second.scheduler.start();
+    for (let pass = 0; pass < 30; pass++) {
+      if (
+        !second.db.fetchval(
+          "SELECT COUNT(*) FROM timers WHERE status = 'pending'",
+        )
+      )
+        break;
+      await setTimeout(25);
+    }
+    await second.scheduler.stop();
+    assert.equal(
+      second.db.fetchval("SELECT status FROM war_items WHERE id = ?", [war]),
+      "ceasefire_over",
+    );
+    assert.equal(
+      second.db.fetchval("SELECT status FROM trades_offers WHERE id = ?", [
+        trade,
+      ]),
+      "expired",
+    );
+    assert.equal(
+      second.db.fetchval(
+        "SELECT COUNT(*) FROM timers WHERE status = 'pending'",
+      ),
+      0,
+    );
+  } finally {
+    await second.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("concurrent point awards keep the log and running total in order", async (t) => {
+  const bot = await withBot(t);
+  const points = bot.get_cog("Points");
+  await Promise.all(
+    Array.from({ length: 50 }, () =>
+      points.change(guild, PLAYER, 2, {
+        source: "award",
+        reason: "Test",
+        actor_id: 9,
+      }),
+    ),
+  );
+  assert.equal((await points.total(GUILD_ID, PLAYER)).points, 100);
+  assert.deepEqual(
+    bot.db
+      .fetchall("SELECT total FROM points_log ORDER BY id")
+      .map((row) => row.total),
+    Array.from({ length: 50 }, (_, index) => (index + 1) * 2),
+  );
+  const { interaction, replies } = mockInteraction();
+  await points.me(interaction);
+  const rendered = bot.components.payload(...replies[0]);
+  assert.ok(readText(rendered.components).includes("+2"));
+});
+
+test("Neutral Admin permissions enable review and updated labels come from SQLite", async (t) => {
+  const bot = await withBot(t);
+  await set_neutral_role_id(bot.db, GUILD_ID, NEUTRAL_ROLE);
+  const staff = member(7, [{ id: NEUTRAL_ROLE, name: "Neutral Admin" }]);
+  assert.equal(await is_staff(bot.db, member()), false);
+  assert.equal(await is_staff(bot.db, staff), true);
+  assert.equal(await is_staff(bot.db, member(8, [], true)), true);
+  const trades = bot.get_cog("Trades");
+  assert.equal(await trades.t(GUILD_ID, "btn_accept"), "Accept");
+  bot.db.execute(
+    "INSERT INTO trades_texts (guild_id,key,value) VALUES (?,'btn_accept','Agree')",
+    [GUILD_ID],
+  );
+  assert.equal(await trades.t(GUILD_ID, "btn_accept"), "Agree");
+  const war = bot.get_cog("War");
+  const id = bot.db.execute(
+    "INSERT INTO war_items (guild_id,kind,status,visibility,party_a,party_b,requester_id,summary,created_at) " +
+      "VALUES (?,'war','pending','public',10,11,10,'x',0)",
+    [GUILD_ID],
+  );
+  const { interaction } = mockInteraction(staff);
+  await war.review_action(interaction, "wa", id, "");
+  assert.equal(
+    bot.db.fetchval("SELECT status FROM war_items WHERE id = ?", [id]),
+    "active",
+  );
+});
+
+test("panel import round-trips, and old persistent buttons route after edits", async (t) => {
+  const bot = await withBot(t);
+  const { store } = bot.panels;
+  const source = {
+    key: "start",
+    title: "Welcome",
+    pages: [
+      {
+        key: "home",
+        title: "Home",
+        body: "Hello {user}. {progress:5/10}",
+        buttons: [
+          {
+            label: "Details",
+            action: "page",
+            target: "details",
+            ephemeral: true,
+          },
+        ],
+      },
+      { key: "details", title: "Details", body: "Hello there." },
+    ],
+  };
+  await import_panel(store, GUILD_ID, source);
+  const panel = await store.get_panel(GUILD_ID, source.key);
+  const home = await store.get_page(panel.id, "home");
+  const [button] = await store.list_buttons(home.id);
+  await import_panel(
+    store,
+    GUILD_ID,
+    await export_panel(store, GUILD_ID, "start"),
+    { overwrite: true },
+  );
+  assert.equal((await store.list_buttons(home.id))[0].id, button.id);
+
+  const { interaction, replies } = mockInteraction();
+  interaction.client = bot;
+  const homeView = await bot.panels.build_view(
+    guild,
+    interaction.user,
+    "start",
+  );
+  const homePayload = bot.components.payload({ view: homeView });
+  assert.equal(homePayload.flags, MessageFlags.IsComponentsV2);
+  assert.ok(readText(homePayload.components).includes(`<@${PLAYER}>`));
+
+  const buttonGroup = Array.from({ length: 20 }, (_, index) => ({
+    label: "Button " + index,
+    action: "text",
+    text: "Message",
+  }));
+  await import_panel(store, GUILD_ID, {
+    key: "full",
+    pages: [{ key: "home", buttons: buttonGroup }],
+  });
+  const fullView = await bot.panels.build_view(guild, interaction.user, "full");
+  assert.deepEqual(
+    bot.components
+      .payload({ view: fullView })
+      .components[0].components.filter((item) => item.components)
+      .map((row) => row.components.length),
+    [5, 5, 5, 5],
+  );
+
+  await bot.components.route(
+    {
+      customId: "tcr:pb:" + button.id,
+      isModalSubmit: () => false,
+      isStringSelectMenu: () => false,
+      isMessageComponent: () => true,
+    },
+    interaction,
+    bot.dynamicItems,
+  );
+  const payload = bot.components.payload(...replies[0]);
+  assert.ok(readText(payload.components).includes("Hello there."));
+  assert.ok(payload.flags & MessageFlags.Ephemeral);
+});
+
+test("registration uploads and controls preserve ranked choices", async (t) => {
+  const bot = await withBot(t);
+  assert.equal(
+    parse_nation_file(
+      '[{"name":"Ardent","role_id":555555555555555555}]',
+      "nations.json",
+    )[0].role_id,
+    NEUTRAL_ROLE,
+  );
+  assert.equal(
+    parse_nation_file('"Ardent, East",ARD,1', "nations.csv")[0].name,
+    "Ardent, East",
+  );
+  const calls = [];
+  const apply = new ApplyView(
+    {
+      submit: (interaction, choices) => calls.push(choices),
+    },
+    PLAYER,
+    [
+      { id: 1, name: "Ardent", slots: "open" },
+      { id: 2, name: "Eris", slots: "open" },
+    ],
+    2,
+    {
+      title: "Pick a nation",
+      intro: "In order",
+      placeholder: "Rank {rank}",
+      submit: "Submit",
+      cancel: "Cancel",
+    },
+  );
+  const payload = bot.components.payload({ view: apply, ephemeral: true });
+  const [first, second, actions] = payload.components[0].components.filter(
+    (item) => item.components,
+  );
+  const { interaction } = mockInteraction();
+
+  const route = (customId, values) =>
+    bot.components.route(
+      {
+        customId,
+        values,
+        isModalSubmit: () => false,
+        isMessageComponent: () => true,
+        isStringSelectMenu: () => !!values,
+      },
+      interaction,
+      bot.dynamicItems,
+    );
+  await route(first.components[0].custom_id, ["2"]);
+  await route(second.components[0].custom_id, ["1"]);
+  await route(actions.components[0].custom_id);
+  assert.deepEqual(calls, [[2, 1]]);
+});
+
+test("progress, rules, recap and profile commands render their views", async (t) => {
+  const bot = await withBot(t);
+  const { interaction, replies } = mockInteraction();
+  const rules = bot.get_cog("Rules");
+  await rules.save_page(interaction, "welcome", "Welcome", "Be kind", "", true);
+  const recap = bot.get_cog("Recap");
+  await recap.save_map(
+    interaction,
+    null,
+    "Realm",
+    "The realm map",
+    "https://example.org/video",
+  );
+  assert.equal((await recap.map_row(GUILD_ID, "Realm")).name, "Realm");
+  const profile = bot.get_cog("Profiles");
+  await profile.save_bio(interaction, "Player bio");
+  const progress = bot.get_cog("Progress");
+  await progress.save_track(
+    interaction,
+    "journey",
+    "Journey",
+    "Travel",
+    "5",
+    "public",
+    null,
+  );
+  const track = await progress.track(GUILD_ID, "journey");
+  assert.equal(
+    await progress.change_value(guild, track, PLAYER, { delta: 5 }),
+    5,
+  );
+  assert.equal(await progress.value_of(track.id, PLAYER), 5);
+  assert.ok(
+    replies.every((args) => bot.components.payload(...args).components?.length),
+  );
+});
+
+test("slash dispatch opens a modal and sends its submission to the right feature", async (t) => {
+  const bot = await withBot(t);
+  const replies = [];
+  const user = {
+    id: String(PLAYER),
+    username: "Player",
+    displayName: "Player",
+  };
+  let modal;
+  const base = {
+    guild: null,
+    guildId: String(GUILD_ID),
+    channel: null,
+    channelId: "1",
+    user,
+    isAutocomplete: () => false,
+    isMessageComponent: () => false,
+    reply: (payload) => replies.push(payload),
+  };
+  await bot.handleInteraction({
+    ...base,
+    isChatInputCommand: () => true,
+    commandName: "profile",
+    options: { getSubcommand: () => "bio" },
+    showModal: (body) => {
+      modal = body;
+    },
+  });
+  assert.equal(modal.title, "Your profile bio");
+  const textId = modal.components[0].components[0].custom_id;
+
+  await bot.handleInteraction({
+    ...base,
+    isChatInputCommand: () => false,
+    isModalSubmit: () => true,
+    customId: modal.custom_id,
+    fields: {
+      getTextInputValue: (id) => {
+        assert.equal(id, textId);
+        return "Across the mountains";
+      },
+    },
+  });
+  assert.equal(
+    bot.db.fetchval(
+      "SELECT bio FROM profiles_members WHERE guild_id = ? AND user_id = ?",
+      [GUILD_ID, PLAYER],
+    ),
+    "Across the mountains",
+  );
+  assert.ok(replies[0].flags & MessageFlags.Ephemeral);
+});

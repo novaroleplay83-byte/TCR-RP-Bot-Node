@@ -1,0 +1,873 @@
+import * as theme from "../core/theme.js";
+import {
+  IndexError,
+  KeyError,
+  ValueError,
+  asText,
+  contains,
+  count as lengthOf,
+  formatText,
+  getLogger,
+  getValue,
+  hasValue,
+  isInstance,
+  iterable,
+  now as unixTime,
+  repeatOrMultiply,
+} from "../runtime/values.js";
+import {
+  ReviewButton,
+  TextModal,
+  WarError,
+  guarded,
+  notice,
+  ui_row,
+} from "../ui/war_ui.js";
+import { commands } from "../runtime/discord.js";
+import { discord } from "../runtime/discord.js";
+import { is_admin, is_staff } from "../core/perms.js";
+import { ui } from "../runtime/discord.js";
+
+/**
+ * War & diplomacy: declare wars, propose treaties, admin approval, timers, threads and channels.
+ *
+ * PRIVACY MODEL
+ *   * public  - everyone can see it; announced in the public channel.
+ *   * private - only the two parties and admins can see it; nothing is announced publicly.
+ *   * secret  - treaties only: the public channel gets "A secret treaty exists" with no parties.
+ *               The parties and admins see the details.
+ *
+ * COMMANDS (group /war)
+ *   Players and staff (Admin or Neutral Admin): declare <defender> <reason> [visibility]
+ *             propose <other> <alliance|peace|trade> <terms> [visibility]
+ *             wars, treaties           - public items, plus private ones you are a party to
+ *             status <id>              - one item (parties and admins only)
+ *   Admin only (decisions happen on the review buttons in the review channel):
+ *             setup [review_channel] [public_channel] [ceasefire_hours]
+ *             end <id> [reason]        - end a war now
+ *             text <key>, texts        - edit wording (empty = default)
+ *
+ * EVENTS PUBLISHED (after admin approval only)
+ *   war_declared(war_id, attacker, defender, visibility)
+ *   war_ended(war_id, attacker, defender, reason)
+ *   treaty_signed(treaty_id, parties, kind, visibility)
+ *
+ * EVENTS CONSUMED
+ *   none
+ *
+ * TIMERS (owner "war")
+ *   "ceasefire" - fires when a war's ceasefire expires; posts the end notice to the announcement channel.
+ *
+ * PERSISTENT UI
+ *   ReviewButton (tcr:war:<wa|wd|ta|td>:<id>) on review messages. Survives restarts.
+ *
+ * TABLES (namespace "war")
+ *   war_settings, war_texts, war_items (wars and treaties in one table; kind = war|alliance|peace|trade)
+ *
+ * Limits: 5 open requests per guild, terms up to 800 characters.
+ * Threads: this version does NOT create threads; announcements use the public channel. See INTEGRATION.md.
+ */
+
+export const log = getLogger("tcr.war");
+export const NAMESPACE = "war";
+export const VISIBILITIES = ["public", "private", "secret"];
+export const TREATY_KINDS = ["alliance", "peace", "trade"];
+export const MAX_OPEN = 5;
+export const MAX_TERMS = 800;
+export const CEASEFIRE_KIND = "ceasefire";
+export const MIGRATIONS = [
+  "\n    CREATE TABLE war_settings (\n        guild_id          INTEGER PRIMARY KEY,\n        review_channel_id INTEGER,\n        public_channel_id INTEGER,\n        ceasefire_hours   INTEGER NOT NULL DEFAULT 24\n    );\n    CREATE TABLE war_texts (\n        guild_id INTEGER NOT NULL,\n        key      TEXT    NOT NULL,\n        value    TEXT    NOT NULL,\n        PRIMARY KEY (guild_id, key)\n    );\n    CREATE TABLE war_items (\n        id                INTEGER PRIMARY KEY AUTOINCREMENT,\n        guild_id          INTEGER NOT NULL,\n        kind              TEXT    NOT NULL,\n        status            TEXT    NOT NULL DEFAULT 'pending',\n        visibility        TEXT    NOT NULL DEFAULT 'public',\n        party_a           INTEGER NOT NULL,\n        party_b           INTEGER NOT NULL,\n        requester_id      INTEGER NOT NULL,\n        summary           TEXT    NOT NULL DEFAULT '',\n        review_channel_id INTEGER,\n        review_message_id INTEGER,\n        post_channel_id   INTEGER,\n        ceasefire_until   REAL,\n        timer_id          INTEGER,\n        created_at        REAL    NOT NULL,\n        decided_at        REAL,\n        reviewer_id       INTEGER\n    );\n    CREATE INDEX war_items_guild ON war_items (guild_id, status, kind);\n    ",
+];
+export const DEFAULT_TEXTS = {
+  not_staff:
+    "Only admins and Neutral Admins can decide war and treaty requests.",
+  btn_approve: "Approve",
+  btn_deny: "Deny",
+  not_admin: "Only server admins can decide war and treaty requests.",
+  review_title: "{kind} request #{id}",
+  review_body:
+    "{requester} asks for a **{kind}** between {a} and {b}.\nVisibility: {visibility}\n{summary}",
+  war_public_body: "{a} has declared war on {b}.\n{summary}",
+  treaty_public_body: "{kind} between {a} and {b}.\n{summary}",
+  treaty_secret_body:
+    "A secret treaty has been signed. Its parties and terms are known only to the signatories and admins.",
+  war_ended_msg: "War #{id} between {a} and {b} has ended. {reason}",
+  ceasefire_ended: "The ceasefire in war #{id} between {a} and {b} has ended.",
+  denied_msg: "Denied {kind} #{id}. Reason: {reason}",
+  no_items: "Nothing to show.",
+  too_many_open:
+    "There are already {max} open requests. Wait for a decision first.",
+  not_found: "That item doesn't exist.",
+  not_party: "Only the parties and admins can see that.",
+  already_decided: "That request was already decided.",
+  self_target: "You can't do that with yourself.",
+  terms_too_long: "Terms are limited to {max} characters.",
+  bad_type: "Type must be one of: alliance, peace, trade.",
+  bad_visibility: "Visibility must be public, private or secret.",
+  submitted: "Submitted. Admins will review it.",
+  setup_saved: "War settings saved.",
+  text_saved: "Text `{key}` saved.",
+  text_reset: "Text `{key}` reset to its default.",
+  unknown_text: "Unknown key. Use `/war texts` to list keys.",
+  deny_title: "Deny request",
+  reason_label: "Reason (optional)",
+  posted_msg: "Posted: {url}",
+};
+export class War extends commands.GroupCog {
+  static commandGroup = {
+    name: "war",
+    description: "War, treaties and diplomacy",
+  };
+  static slashCommands = [
+    {
+      name: "declare",
+      description:
+        "Declare war on another nation (sent to admins for approval)",
+      method: "declare",
+      permission: "staff",
+      options: [
+        {
+          name: "defender",
+          type: "User",
+          required: true,
+          description: "The nation you declare war on",
+        },
+        {
+          name: "reason",
+          type: "String",
+          required: true,
+          description: "Why (shown to admins and, if public, everyone)",
+        },
+        {
+          name: "visibility",
+          type: "String",
+          required: false,
+          description:
+            "public, private or secret (secret is for treaties only)",
+        },
+      ],
+    },
+    {
+      name: "propose",
+      description: "Propose a treaty (sent to admins for approval)",
+      method: "propose",
+      permission: "staff",
+      options: [
+        {
+          name: "other",
+          type: "User",
+          required: true,
+          description: "The other nation",
+        },
+        {
+          name: "kind",
+          type: "String",
+          required: true,
+          description: "alliance, peace or trade",
+          choices: [
+            { name: "alliance", value: "alliance" },
+            { name: "peace", value: "peace" },
+            { name: "trade", value: "trade" },
+          ],
+        },
+        {
+          name: "terms",
+          type: "String",
+          required: true,
+          description: "The terms",
+        },
+        {
+          name: "visibility",
+          type: "String",
+          required: false,
+          description: "public, private or secret",
+        },
+      ],
+    },
+    {
+      name: "wars",
+      description: "List active wars you can see",
+      method: "wars",
+    },
+    {
+      name: "treaties",
+      description: "List treaties you can see",
+      method: "treaties",
+    },
+    {
+      name: "status",
+      description: "Details of one war or treaty (parties and admins only)",
+      method: "status",
+      options: [{ name: "item_id", type: "Integer", required: true }],
+    },
+    {
+      name: "setup",
+      description:
+        "Set the review and public channels, ceasefire length (admin)",
+      method: "setup_cmd",
+      permission: "staff",
+      options: [
+        { name: "review_channel", type: "Channel", required: false },
+        { name: "public_channel", type: "Channel", required: false },
+        {
+          name: "ceasefire_hours",
+          type: "Integer",
+          required: false,
+          min_value: 1,
+          max_value: 720,
+        },
+      ],
+    },
+    {
+      name: "end",
+      description: "End a war now and announce it (admin)",
+      method: "end",
+      permission: "staff",
+      options: [
+        { name: "item_id", type: "Integer", required: true },
+        { name: "reason", type: "String", required: false },
+      ],
+    },
+    {
+      name: "text",
+      description: "Edit a wording key (opens a form) (admin)",
+      method: "text",
+      permission: "staff",
+      options: [{ name: "key", type: "String", required: true }],
+    },
+    {
+      name: "texts",
+      description: "List editable wording keys (admin)",
+      method: "texts",
+      permission: "staff",
+    },
+  ];
+  constructor(bot) {
+    super();
+    this.bot = bot;
+    this.db = bot.db;
+  }
+  async cog_load() {
+    this.bot.add_dynamic_items(ReviewButton);
+    this.bot.scheduler.register(
+      NAMESPACE,
+      CEASEFIRE_KIND,
+      this.on_ceasefire_timer,
+    );
+  }
+  async cog_unload() {
+    this.bot.remove_dynamic_items(ReviewButton);
+    this.bot.scheduler.unregister_owner(NAMESPACE);
+  }
+  async cog_app_command_error(interaction, error) {
+    error = error?.["original"] ?? error;
+    if (hasValue(isInstance(error, WarError))) {
+      await notice(interaction, asText(error), { error: true });
+    } else {
+      throw error;
+    }
+  }
+  async t(guild_id, wording_key, values = {}) {
+    const row = this.db.fetchone(
+      "SELECT value FROM war_texts WHERE guild_id = ? AND key = ?",
+      [guild_id, wording_key],
+    );
+    const template = hasValue(row)
+      ? row["value"]
+      : getValue(DEFAULT_TEXTS, wording_key, wording_key);
+    try {
+      return hasValue(values) ? formatText(template, { ...values }) : template;
+    } catch (error) {
+      if (isInstance(error, [KeyError, IndexError, ValueError])) {
+        return template;
+      } else {
+        throw error;
+      }
+    }
+  }
+  async set_text(interaction, key, value) {
+    let msg;
+    const gid = interaction.guild_id || 0;
+    if (!contains(DEFAULT_TEXTS, key)) {
+      throw new WarError(await this.t(gid, "unknown_text"));
+    }
+    if (hasValue(value.trim())) {
+      this.db.execute(
+        "INSERT INTO war_texts (guild_id, key, value) VALUES (?, ?, ?) ON CONFLICT(guild_id, key) DO UPDATE SET value = excluded.value",
+        [gid, key, value],
+      );
+      msg = await this.t(gid, "text_saved", { key });
+    } else {
+      this.db.execute("DELETE FROM war_texts WHERE guild_id = ? AND key = ?", [
+        gid,
+        key,
+      ]);
+      msg = await this.t(gid, "text_reset", { key });
+    }
+    await notice(interaction, msg);
+  }
+  async settings(gid) {
+    this.db.execute(
+      "INSERT OR IGNORE INTO war_settings (guild_id) VALUES (?)",
+      [gid],
+    );
+    return this.db.fetchone("SELECT * FROM war_settings WHERE guild_id = ?", [
+      gid,
+    ]);
+  }
+  async item(gid, item_id) {
+    const row = this.db.fetchone(
+      "SELECT * FROM war_items WHERE id = ? AND guild_id = ?",
+      [item_id, gid],
+    );
+    if (row === null) {
+      throw new WarError(await this.t(gid, "not_found"));
+    }
+    return row;
+  }
+  async open_count(gid) {
+    return this.db.fetchval(
+      "SELECT COUNT(*) FROM war_items WHERE guild_id = ? AND status = 'pending'",
+      [gid],
+      0,
+    );
+  }
+  /** Public items: everyone. Private and secret items: the two parties and admins. */
+  can_see(row, member) {
+    if (row["visibility"] === "public") {
+      return true;
+    }
+    return (
+      contains([row["party_a"], row["party_b"]], member.id) || is_admin(member)
+    );
+  }
+  async _check_request(gid, a_id, b_id, visibility) {
+    if (a_id === b_id) {
+      throw new WarError(await this.t(gid, "self_target"));
+    }
+    if (!contains(VISIBILITIES, visibility)) {
+      throw new WarError(await this.t(gid, "bad_visibility"));
+    }
+    if ((await this.open_count(gid)) >= MAX_OPEN) {
+      throw new WarError(await this.t(gid, "too_many_open", { max: MAX_OPEN }));
+    }
+  }
+  /** Store a request as pending and post it to the admin review channel. Nothing is announced yet. */
+  async submit(interaction, kind, party_a, party_b, visibility, summary) {
+    const gid = interaction.guild_id || 0;
+    visibility = visibility.trim().toLowerCase();
+    summary = summary.trim();
+    if (lengthOf(summary) > MAX_TERMS) {
+      throw new WarError(
+        await this.t(gid, "terms_too_long", { max: MAX_TERMS }),
+      );
+    }
+    await this._check_request(gid, party_a.id, party_b.id, visibility);
+    const cfg = await this.settings(gid);
+    const item_id = this.db.execute(
+      "INSERT INTO war_items (guild_id, kind, status, visibility, party_a, party_b, requester_id, summary, created_at) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
+      [
+        gid,
+        kind,
+        visibility,
+        party_a.id,
+        party_b.id,
+        interaction.user.id,
+        summary,
+        unixTime(),
+      ],
+    );
+    await this._post_review(
+      interaction.guild,
+      item_id,
+      kind,
+      party_a,
+      party_b,
+      visibility,
+      summary,
+      cfg,
+    );
+    await notice(interaction, await this.t(gid, "submitted"));
+    return item_id;
+  }
+  /** Review messages go to the admin review channel only, never to the public channel. */
+  async _post_review(guild, item_id, kind, a, b, visibility, summary, cfg) {
+    let approve_k, deny_k, msg;
+    const ch = hasValue(cfg["review_channel_id"])
+      ? guild.get_channel(cfg["review_channel_id"])
+      : null;
+    if (!hasValue(isInstance(ch, discord.TextChannel))) {
+      return null;
+    }
+    const gid = guild.id;
+    [approve_k, deny_k] = kind === "war" ? ["wa", "wd"] : ["ta", "td"];
+    const body = await this.t(gid, "review_body", {
+      requester: `<@${asText(a.id)}>`,
+      kind,
+      a: a.mention,
+      b: b.mention,
+      visibility,
+      summary: summary || "-",
+    });
+    const view = new ui.LayoutView({ timeout: null });
+    view.add_item(
+      theme.container(
+        theme.text(
+          `## ${asText(await this.t(gid, "review_title", { kind: kind.replace(/\b\p{L}/gu, (letter) => letter.toUpperCase()), id: item_id }))}`,
+        ),
+        theme.text(body),
+        ui_row(
+          new ReviewButton(approve_k, item_id, {
+            label: await this.t(gid, "btn_approve"),
+            emoji: "✅",
+          }),
+          new ReviewButton(deny_k, item_id, {
+            label: await this.t(gid, "btn_deny"),
+            emoji: "❌",
+          }),
+        ),
+        theme.text(theme.footer()),
+      ),
+    );
+    try {
+      msg = await ch.send({ view });
+    } catch (error) {
+      if (isInstance(error, discord.HTTPException)) {
+        log.warning("Could not post review for item %s", item_id);
+        return null;
+      } else {
+        throw error;
+      }
+    }
+    this.db.execute(
+      "UPDATE war_items SET review_channel_id = ?, review_message_id = ? WHERE id = ?",
+      [ch.id, msg.id, item_id],
+    );
+    return msg.id;
+  }
+  /** Replace the buttons on a review message with the final decision. */
+  async _close_review(guild, row, status_line) {
+    if (
+      guild === null ||
+      !hasValue(row["review_message_id"]) ||
+      !hasValue(row["review_channel_id"])
+    ) {
+      return;
+    }
+    const channel = guild.get_channel(row["review_channel_id"]);
+    if (channel === null) {
+      return;
+    }
+    const view = new ui.LayoutView({ timeout: null });
+    view.add_item(
+      theme.container(
+        theme.text(
+          `## ${asText(row["kind"].replace(/\b\p{L}/gu, (letter) => letter.toUpperCase()))} request #${asText(row["id"])}`,
+        ),
+        theme.text(status_line),
+        theme.text(theme.footer()),
+      ),
+    );
+    try {
+      await channel
+        .get_partial_message(row["review_message_id"])
+        .edit({ view });
+    } catch (error) {
+      if (isInstance(error, discord.HTTPException)) {
+        log.warning("Could not update review message for item %s", row["id"]);
+      } else {
+        throw error;
+      }
+    }
+  }
+  /** k is wa/wd (war) or ta/td (treaty). The buttons already check admin; this checks again. */
+  async review_action(interaction, k, item_id, reason) {
+    const gid = interaction.guild_id || 0;
+    if (!hasValue(await is_staff(this.db, interaction.user))) {
+      throw new WarError(await this.t(gid, "not_staff"));
+    }
+    const row = await this.item(gid, item_id);
+    const approve = k[1] === "a";
+    const cur = this.db.conn.execute(
+      "UPDATE war_items SET status = ?, reviewer_id = ?, decided_at = ? WHERE id = ? AND status = 'pending'",
+      [
+        hasValue(approve) ? "approved" : "denied",
+        interaction.user.id,
+        unixTime(),
+        item_id,
+      ],
+    );
+    if (cur.rowcount === 0) {
+      throw new WarError(await this.t(gid, "already_decided"));
+    }
+    if (!hasValue(approve)) {
+      await this._close_review(
+        interaction.guild,
+        row,
+        await this.t(gid, "denied_msg", {
+          kind: row["kind"],
+          id: item_id,
+          reason: reason || "-",
+        }),
+      );
+      await notice(
+        interaction,
+        `Denied ${asText(row["kind"])} #${asText(item_id)}.`,
+      );
+      return;
+    }
+    await this._activate(interaction, row);
+  }
+  /** Approved. Announce by visibility, start the ceasefire timer for wars, publish events. */
+  async _activate(interaction, row) {
+    const gid = row["guild_id"];
+    const guild = interaction.guild;
+    const cfg = await this.settings(gid);
+    const a_mention = `<@${asText(row["party_a"])}>`;
+    const b_mention = `<@${asText(row["party_b"])}>`;
+    await this._close_review(
+      guild,
+      row,
+      `Approved by ${asText(interaction.user.mention)}`,
+    );
+    if (row["kind"] === "war") {
+      await this._activate_war(guild, row, cfg, a_mention, b_mention);
+    } else {
+      await this._activate_treaty(guild, row, cfg, a_mention, b_mention);
+    }
+  }
+  async _activate_war(guild, row, cfg, a, b) {
+    const gid = row["guild_id"];
+    const posted = await this._announce(
+      guild,
+      cfg,
+      row["visibility"],
+      await this.t(gid, "war_public_body", {
+        a,
+        b,
+        summary: row["summary"] || "-",
+      }),
+      { title: "War declared" },
+    );
+    const hours = cfg["ceasefire_hours"] || 24;
+    const until = unixTime() + repeatOrMultiply(hours, 3600);
+    const timer_id = await this.bot.scheduler.schedule(
+      gid,
+      NAMESPACE,
+      CEASEFIRE_KIND,
+      { at: until, channel_id: posted, payload: { item_id: row["id"], a, b } },
+    );
+    this.db.execute(
+      "UPDATE war_items SET status = 'active', ceasefire_until = ?, timer_id = ?, post_channel_id = ? WHERE id = ?",
+      [until, timer_id, posted, row["id"]],
+    );
+    await this.bot.events.publish("war_declared", gid, {
+      war_id: row["id"],
+      attacker: row["party_a"],
+      defender: row["party_b"],
+      visibility: row["visibility"],
+    });
+  }
+  async _activate_treaty(guild, row, cfg, a, b) {
+    let posted;
+    const gid = row["guild_id"];
+    if (row["visibility"] === "secret") {
+      posted = await this._announce(
+        guild,
+        cfg,
+        "public",
+        await this.t(gid, "treaty_secret_body"),
+        { title: "A secret treaty exists" },
+      );
+    } else {
+      posted = await this._announce(
+        guild,
+        cfg,
+        row["visibility"],
+        await this.t(gid, "treaty_public_body", {
+          kind: row["kind"],
+          a,
+          b,
+          summary: row["summary"] || "-",
+        }),
+        { title: "Treaty signed" },
+      );
+    }
+    this.db.execute(
+      "UPDATE war_items SET status = 'active', post_channel_id = ? WHERE id = ?",
+      [posted, row["id"]],
+    );
+    await this.bot.events.publish("treaty_signed", gid, {
+      treaty_id: row["id"],
+      parties: [row["party_a"], row["party_b"]],
+      kind: row["kind"],
+      visibility: row["visibility"],
+    });
+  }
+  /** Post to the public channel only when visibility is public. Private items get no public post. */
+  async _announce(guild, cfg, visibility, body, { title } = {}) {
+    if (
+      visibility !== "public" ||
+      guild === null ||
+      !hasValue(cfg["public_channel_id"])
+    ) {
+      return null;
+    }
+    const channel = guild.get_channel(cfg["public_channel_id"]);
+    if (!hasValue(isInstance(channel, discord.abc.Messageable))) {
+      return null;
+    }
+    const view = new ui.LayoutView({ timeout: null });
+    view.add_item(
+      theme.container(
+        theme.text(`## ${asText(title)}`),
+        theme.text(body),
+        theme.text(theme.footer()),
+      ),
+    );
+    try {
+      await channel.send({ view });
+    } catch (error) {
+      if (isInstance(error, discord.HTTPException)) {
+        log.warning("Could not post %r to the public channel", title);
+        return null;
+      } else {
+        throw error;
+      }
+    }
+    return channel.id;
+  }
+  /** Scheduler callback: the ceasefire expired. Announce it if the war is still active. */
+  async on_ceasefire_timer(timer) {
+    let channel;
+    const item_id = getValue(timer.payload, "item_id");
+    const row = this.db.fetchone(
+      "SELECT * FROM war_items WHERE id = ? AND guild_id = ?",
+      [item_id, timer.guild_id],
+    );
+    if (row === null || row["status"] !== "active") {
+      return;
+    }
+    this.db.execute(
+      "UPDATE war_items SET status = 'ceasefire_over' WHERE id = ?",
+      [item_id],
+    );
+    if (row["visibility"] === "public" && hasValue(row["post_channel_id"])) {
+      channel = this.bot.get_channel(row["post_channel_id"]);
+      if (hasValue(isInstance(channel, discord.abc.Messageable))) {
+        await channel.send(
+          await this.t(timer.guild_id, "ceasefire_ended", {
+            id: item_id,
+            a: getValue(timer.payload, "a", ""),
+            b: getValue(timer.payload, "b", ""),
+          }),
+        );
+      }
+    }
+  }
+  async declare(interaction, defender, reason, visibility = "public") {
+    const run = async () => {
+      if (visibility.trim().toLowerCase() === "secret") {
+        throw new WarError(
+          await this.t(interaction.guild_id || 0, "bad_visibility"),
+        );
+      }
+      await this.submit(
+        interaction,
+        "war",
+        interaction.user,
+        defender,
+        visibility,
+        reason,
+      );
+    };
+    await guarded(interaction, run);
+  }
+  async propose(interaction, other, kind, terms, visibility = "public") {
+    await guarded(interaction, () =>
+      this.submit(
+        interaction,
+        kind.value,
+        interaction.user,
+        other,
+        visibility,
+        terms,
+      ),
+    );
+  }
+  async _list(interaction, kind) {
+    let sql;
+    const gid = interaction.guild_id || 0;
+    sql =
+      "SELECT * FROM war_items WHERE guild_id = ? AND status NOT IN ('pending', 'denied')";
+    const params = [gid];
+    if (hasValue(kind)) {
+      sql += " AND kind = ?";
+      params.push(kind);
+    }
+    const rows = await (async () => {
+      const _results5 = [];
+      for (const r of iterable(
+        this.db.fetchall(sql + " ORDER BY id DESC LIMIT 25", params),
+      )) {
+        if (!hasValue(this.can_see(r, interaction.user))) continue;
+        _results5.push(r);
+      }
+      return _results5;
+    })();
+    if (!hasValue(rows)) {
+      return await notice(interaction, await this.t(gid, "no_items"));
+    }
+    await notice(
+      interaction,
+      [
+        ...iterable(
+          [...iterable(rows)].map(
+            (r) =>
+              `\`#${asText(r["id"])}\` ${asText(r["kind"])} <@${asText(r["party_a"])}> / <@${asText(r["party_b"])}> (${asText(r["status"])})`,
+          ),
+        ),
+      ].join("\n"),
+    );
+  }
+  async wars(interaction) {
+    await guarded(interaction, () => this._list(interaction, "war"));
+  }
+  async treaties(interaction) {
+    await guarded(interaction, () => this._list(interaction, null));
+  }
+  async status(interaction, item_id) {
+    const run = async () => {
+      const gid = interaction.guild_id || 0;
+      const row = await this.item(gid, item_id);
+      if (!hasValue(this.can_see(row, interaction.user))) {
+        throw new WarError(await this.t(gid, "not_party"));
+      }
+      await notice(
+        interaction,
+        `**${asText(row["kind"].replace(/\b\p{L}/gu, (letter) => letter.toUpperCase()))} #${asText(row["id"])}** - ${asText(row["status"])} (${asText(row["visibility"])})
+Parties: <@${asText(row["party_a"])}> and <@${asText(row["party_b"])}>
+${asText(row["summary"] || "-")}`,
+      );
+    };
+    await guarded(interaction, run);
+  }
+  async setup_cmd(
+    interaction,
+    review_channel = null,
+    public_channel = null,
+    ceasefire_hours = null,
+  ) {
+    const run = async () => {
+      if (!hasValue(is_admin(interaction.user))) {
+        throw new WarError(
+          await this.t(interaction.guild_id || 0, "not_admin"),
+        );
+      }
+      const gid = interaction.guild_id || 0;
+      await this.settings(gid);
+      if (review_channel !== null) {
+        this.db.execute(
+          "UPDATE war_settings SET review_channel_id = ? WHERE guild_id = ?",
+          [review_channel.id, gid],
+        );
+      }
+      if (public_channel !== null) {
+        this.db.execute(
+          "UPDATE war_settings SET public_channel_id = ? WHERE guild_id = ?",
+          [public_channel.id, gid],
+        );
+      }
+      if (ceasefire_hours !== null) {
+        this.db.execute(
+          "UPDATE war_settings SET ceasefire_hours = ? WHERE guild_id = ?",
+          [ceasefire_hours, gid],
+        );
+      }
+      await notice(interaction, await this.t(gid, "setup_saved"));
+    };
+    await guarded(interaction, run);
+  }
+  async end(interaction, item_id, reason = null) {
+    const run = async () => {
+      let ch;
+      if (!hasValue(is_admin(interaction.user))) {
+        throw new WarError(
+          await this.t(interaction.guild_id || 0, "not_admin"),
+        );
+      }
+      const gid = interaction.guild_id || 0;
+      const row = await this.item(gid, item_id);
+      if (
+        row["kind"] !== "war" ||
+        !contains(["active", "ceasefire_over"], row["status"])
+      ) {
+        throw new WarError(await this.t(gid, "not_found"));
+      }
+      if (hasValue(row["timer_id"])) {
+        await this.bot.scheduler.cancel(row["timer_id"], gid);
+      }
+      this.db.execute(
+        "UPDATE war_items SET status = 'ended', decided_at = ? WHERE id = ?",
+        [unixTime(), item_id],
+      );
+      const text = await this.t(gid, "war_ended_msg", {
+        id: item_id,
+        a: `<@${asText(row["party_a"])}>`,
+        b: `<@${asText(row["party_b"])}>`,
+        reason: reason || "",
+      });
+      const cfg = await this.settings(gid);
+      if (
+        row["visibility"] === "public" &&
+        hasValue(cfg["public_channel_id"])
+      ) {
+        ch = interaction.guild.get_channel(cfg["public_channel_id"]);
+        if (hasValue(isInstance(ch, discord.abc.Messageable))) {
+          await ch.send(text);
+        }
+      }
+      await notice(interaction, `War #${asText(item_id)} ended.`);
+      await this.bot.events.publish("war_ended", gid, {
+        war_id: item_id,
+        attacker: row["party_a"],
+        defender: row["party_b"],
+        reason: reason || "",
+      });
+    };
+    await guarded(interaction, run);
+  }
+  async text(interaction, key) {
+    const run = async () => {
+      const gid = interaction.guild_id || 0;
+      const k = key.trim().toLowerCase();
+      if (!contains(DEFAULT_TEXTS, k)) {
+        throw new WarError(await this.t(gid, "unknown_text"));
+      }
+      await interaction.response.send_modal(
+        new TextModal(
+          this,
+          k,
+          await this.t(gid, k),
+          "Text",
+          "Text (empty = default)",
+        ),
+      );
+    };
+    await guarded(interaction, run);
+  }
+  async texts(interaction) {
+    await notice(
+      interaction,
+      [
+        ...iterable(
+          [...iterable(DEFAULT_TEXTS)].map((k) => `\`${asText(k)}\``),
+        ),
+      ].join("\n"),
+    );
+  }
+}
+
+export async function setup(bot) {
+  await bot.add_cog(new War(bot));
+}
