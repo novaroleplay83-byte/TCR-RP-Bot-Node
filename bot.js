@@ -335,7 +335,7 @@ function lockBotInstance(token) {
   }
 }
 
-async function main() {
+export async function main() {
   try {
     process.loadEnvFile();
   } catch (error) {
