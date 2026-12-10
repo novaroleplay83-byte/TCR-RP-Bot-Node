@@ -692,10 +692,36 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   await bot.handleInteraction(open);
   assert.ok(reply.flags & MessageFlags.Ephemeral);
   assert.equal(reply.components[0].type, ComponentType.Container);
-  assert.match(menuTitle(), /Admin Panel · Panels/);
+  assert.match(menuTitle(), /Needs Review/);
+  assert.match(menuTitle(), /all caught up/);
+  assert.deepEqual(actionRows().flat().map(({ label }) => label), ["Applications (0)", "Trades (0)"]);
   assert.equal(headerPart(ComponentType.MediaGallery).items[0].media.url, "attachment://menu-banner.jpg");
   assert.equal(reply.files[0].name, "menu-banner.jpg");
-  assert.equal(controls()[0].options.find(({ default: selected }) => selected).value, "panels");
+  assert.equal(controls()[0].options.find(({ default: selected }) => selected).value, "home");
+
+  bot.db.execute(
+    "INSERT INTO registration_requests (guild_id, user_id, created_at) VALUES (?, ?, 0)",
+    [GUILD_ID, NEUTRAL_ROLE],
+  );
+  bot.db.execute(
+    "INSERT INTO registration_requests (guild_id, user_id, created_at) VALUES (?, ?, 0)",
+    [GUILD_ID + 1n, NEUTRAL_ROLE],
+  );
+  bot.db.execute(
+    "INSERT INTO trades_offers (guild_id, proposer_id, recipient_id, status, gives, wants, large, created_at) " +
+      "VALUES (?, ?, ?, 'accepted', 'Ore', 'Wood', 1, 0)",
+    [GUILD_ID, PLAYER, NEUTRAL_ROLE],
+  );
+  await click(navButton("Refresh"));
+  const [applications, trades] = actionRows().flat();
+  assert.equal(applications.label, "Applications (1)");
+  assert.equal(trades.label, "Trades (1)");
+  const dashboardDropdown = controls()[0];
+  await click(applications);
+  assert.match(readText(reply.components), /#1/);
+  await click(trades);
+  assert.match(readText(reply.components), /Ore/);
+  await click(dashboardDropdown, "panels");
   assert.deepEqual(actionRows().map(({ length }) => length), [5, 5, 5, 3]);
   assert.equal(actionRows()[0][0].style, ButtonStyle.Success);
   const categoryKeys = controls()[0].options.map(({ value }) => value);
@@ -703,7 +729,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
     name,
     options: slashCommands.filter(({ permission }) => permission),
   }));
-  assert.deepEqual(categoryKeys, groups.map(({ name }) => name));
+  assert.deepEqual(categoryKeys, ["home", ...groups.map(({ name }) => name)]);
   const dropdown = controls()[0];
   bot.components.stop();
   const bannerUrl = "https://cdn.discordapp.com/attachments/1/2/menu-banner.jpg";
@@ -718,7 +744,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   assert.equal(reply.files, undefined);
   assert.equal(controls()[0].options.find(({ default: selected }) => selected).value, "points");
   await click(navButton("Home"));
-  assert.match(menuTitle(), /Admin Panel · Panels/);
+  assert.match(menuTitle(), /Needs Review/);
   await click(dropdown, "points");
   assert.match(menuTitle(), /Admin Panel · Points/);
   let actionCount = 0;
@@ -770,18 +796,37 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
 
   const player = { id: String(PLAYER), username: "Player" };
   const playerInput = { user: player, member: undefined };
-  await bot.handleInteraction({
+  const openPlayer = {
     ...open,
     ...playerInput,
     commandName: "rp",
     options: { getSubcommand: () => null },
-  });
+  };
+  await bot.handleInteraction(openPlayer);
   assert.ok(reply.flags & MessageFlags.Ephemeral);
-  assert.match(menuTitle(), /Player Menu · Registration/);
+  assert.match(menuTitle(), /My Realm/);
+  assert.match(menuTitle(), /Not applied/);
+  assert.equal(actionRows()[0][0].label, "Apply for a nation");
+  const nation = bot.db.execute(
+    "INSERT INTO registration_nations (guild_id, name, tag) VALUES (?, 'Northreach', 'NR')",
+    [GUILD_ID],
+  );
+  bot.db.execute(
+    "INSERT INTO registration_requests (guild_id, user_id, status, nation_id, created_at) " +
+      "VALUES (?, ?, 'approved', ?, 0)",
+    [GUILD_ID, PLAYER, nation],
+  );
+  bot.db.execute("INSERT INTO points_totals (guild_id, user_id, points) VALUES (?, ?, 42)", [GUILD_ID, PLAYER]);
+  await click(navButton("Refresh"), undefined, playerInput);
+  assert.match(menuTitle(), /Nation\*\* · Northreach/);
+  assert.match(menuTitle(), /Registration\*\* · Approved/);
+  assert.match(menuTitle(), /Points\*\* · 42/);
+  assert.match(menuTitle(), /Open trades\*\* · 1/);
+  assert.equal(actionRows()[0][0].label, "Registration status");
   const playerGroups = groups.filter(({ name }) => name !== "server" && name !== "panels");
   assert.deepEqual(
     controls()[0].options.map(({ value }) => value),
-    playerGroups.map(({ name }) => name),
+    ["home", ...playerGroups.map(({ name }) => name)],
   );
   let playerActionCount = 0;
   for (const { name } of playerGroups) {

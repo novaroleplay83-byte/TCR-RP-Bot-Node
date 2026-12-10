@@ -14,6 +14,7 @@ import {
 import { fileURLToPath } from "node:url";
 import { app_commands, commandOption, discord, ui } from "../runtime/discord.js";
 import { NotAuthorized, is_admin, requireCommandAccess } from "./perms.js";
+import { adminHome, playerHome } from "./menu_home.js";
 import { CRIMSON, EMERALD, GOLD, REALM_NAME, SILVER, banner, container } from "./theme.js";
 
 const MENU_TIMEOUT_SECONDS = 600;
@@ -223,7 +224,6 @@ class CommandMenu {
     this.userId = interaction.user.id;
     this.guildId = interaction.guild_id;
     this.mode = mode;
-    this.homeCategory = mode === "admin" ? "panels" : "registration";
     const admin = is_admin(interaction.user);
     this.categories = new Map(
       [...this.bot.slashCommands.entries()].flatMap(([key, group]) => {
@@ -248,11 +248,15 @@ class CommandMenu {
     return view;
   }
 
-  panelPayload(interaction, category = this.homeCategory) {
-    const { commands } = this.categories.get(category);
-    const { title, emoji, summary } = CATEGORY_DETAILS[category] ?? { title: labelFor(category) };
-    const heading = this.mode === "admin" ? "Admin Panel" : "Player Menu";
-    const description = this.mode === "admin" ? summary : PLAYER_SUMMARIES[category];
+  async panelPayload(interaction, category = "home") {
+    const isHome = category === "home";
+    const admin = this.mode === "admin";
+    const dashboard = isHome
+      ? (admin ? adminHome(this.bot.db, this.guildId) : await playerHome(this.bot, this.guildId, this.userId))
+      : null;
+    const { title, emoji, summary } = dashboard ?? CATEGORY_DETAILS[category] ?? { title: labelFor(category) };
+    const heading = isHome ? title : `${admin ? "Admin Panel" : "Player Menu"} · ${title}`;
+    const description = dashboard?.description ?? (admin ? summary : PLAYER_SUMMARIES[category]);
     const accent = CATEGORY_ACCENTS[category] ?? (this.mode === "admin" ? ADMIN_ACCENT : GOLD);
     const existingBanner = interaction.message?.raw.attachments.find(
       ({ name }) => name === BANNER_FILENAME,
@@ -260,7 +264,7 @@ class CommandMenu {
     const bannerUrl = existingBanner?.url ?? `attachment://${BANNER_FILENAME}`;
     const view = new ui.LayoutView();
     const controlId = `tcr:${this.mode}:${this.guildId}:${this.userId}`;
-    const keys = [...this.categories.keys()];
+    const keys = ["home", ...this.categories.keys()];
     const index = keys.indexOf(category);
     const navigate = (label, icon, target, disabled = false) => {
       const button = new ui.Button({
@@ -274,12 +278,13 @@ class CommandMenu {
     view.add_item(container(
       banner(bannerUrl, "A golden celestial compass over violet mountains and clouds"),
       new ui.TextDisplay(
-        `-# ${REALM_NAME}\n## ${emoji ? `${emoji} ` : ""}${heading} · ${title}\n${description ?? ""}`,
+        `-# ${REALM_NAME}\n## ${emoji ? `${emoji} ` : ""}${heading}\n${description ?? ""}`,
       ),
       new ui.ActionRow(
         navigate("Previous", "◀️", keys[index - 1] ?? category, index === 0),
-        navigate("Home", "🏠", this.homeCategory, category === this.homeCategory),
+        navigate("Home", "🏠", "home", isHome),
         navigate("Next", "▶️", keys[index + 1] ?? category, index === keys.length - 1),
+        ...(isHome ? [navigate("Refresh", "🔄", "home")] : []),
       ),
       { accent },
     ));
@@ -288,7 +293,15 @@ class CommandMenu {
       placeholder: "Jump to a category",
       min_values: 1,
       max_values: 1,
-      options: [...this.categories.keys()].map((key) => {
+      options: keys.map((key) => {
+        if (key === "home") {
+          return {
+            label: admin ? "Needs Review" : "My Realm",
+            value: key,
+            default: isHome,
+            emoji: { name: admin ? "📬" : "🧭" },
+          };
+        }
         const details = CATEGORY_DETAILS[key];
         return {
           label: details?.title ?? labelFor(key),
@@ -300,11 +313,16 @@ class CommandMenu {
       }),
     });
     view.add_item(new ui.ActionRow(categories));
-    const buttons = commands.map((command) =>
+    const actions = dashboard?.shortcuts ?? this.categories.get(category).commands.map(({ name }) => ({
+      category,
+      name,
+      label: actionName(name),
+    }));
+    const buttons = actions.map((action) =>
       new ui.Button({
-        custom_id: `${controlId}:${category}:${command.name}`,
-        label: actionName(command.name),
-        ...actionButton(command.name),
+        custom_id: `${controlId}:${action.category}:${action.name}`,
+        label: action.label,
+        ...actionButton(action.name),
       }),
     );
     for (let index = 0; index < buttons.length; index += BUTTONS_PER_ROW) {
@@ -317,7 +335,8 @@ class CommandMenu {
   async openAction(interaction, group, command) {
     await requireCommandAccess(interaction, command.permission);
     if (!command.options?.length) {
-      if (this.mode === "player" && command.name !== "cancel") {
+      const reviewAction = { registration: "pending", trade: "review" }[group.commandGroup.name];
+      if ((this.mode === "player" && command.name !== "cancel") || command.name === reviewAction) {
         const guild = this.bot.guilds.cache.get(String(interaction.guild_id));
         await this.bot.runCommand(interaction, group, command, guild, () => undefined);
         return;
@@ -391,10 +410,10 @@ export class CommandMenuControl {
     const navigation = action?.startsWith("nav_");
     if (!action || navigation) {
       const selected = navigation ? category : values?.[0];
-      if (!menu.categories.has(selected))
+      if (selected !== "home" && !menu.categories.has(selected))
         throw new NotAuthorized("This category is no longer available to you.");
       await interaction.response.defer();
-      await interaction.response.edit_message(menu.panelPayload(interaction, selected));
+      await interaction.response.edit_message(await menu.panelPayload(interaction, selected));
       return;
     }
     const entry = menu.categories.get(category);
@@ -408,5 +427,6 @@ export class CommandMenuControl {
 export async function openCommandMenu(interaction, mode) {
   await requireCommandAccess(interaction, mode === "admin" ? "staff" : undefined);
   const menu = new CommandMenu(interaction, mode);
-  await interaction.response.send_message({ ...menu.panelPayload(interaction), ephemeral: true });
+  const payload = await menu.panelPayload(interaction);
+  await interaction.response.send_message({ ...payload, ephemeral: true });
 }

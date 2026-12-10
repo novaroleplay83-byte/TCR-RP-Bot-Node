@@ -24,8 +24,8 @@ A Node.js 24+ Discord bot built with discord.js 14. It includes registration, ru
 
 | Command | Categories | Examples |
 |---|---|---|
-| `/rp` | Private menu for player actions | Open Registration → Apply, Rules → Show, or Points → Board |
-| `/admin` | Private panel for all staff actions available to you | Choose a category from the dropdown, then press an action button |
+| `/rp` | **My Realm** shows your nation, registration, points, and open trades | Use the shortcuts or choose any player category |
+| `/admin` | **Needs Review** shows pending applications and trades awaiting staff confirmation | Open either queue or choose any staff category |
 
 Open **Server Settings → Neutral role** in `/admin` to select the server's Neutral Admin role. Discord server admins and Neutral Admins can run staff commands. Some settings require Discord server administrator or Manage Server permissions. See [the feature specification](SPEC.md) and [the live test checklist](TEST_CHECKLIST.md).
 
