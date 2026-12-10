@@ -48,21 +48,24 @@ export async function playerHome(bot, guildId, userId) {
 }
 
 export function adminHome(db, guildId) {
-  const { applications, trades } = db.fetchone(
+  const { applications, trades, diplomacy } = db.fetchone(
     "SELECT " +
       "(SELECT COUNT(*) FROM registration_requests WHERE guild_id = ? AND status = 'pending') AS applications, " +
-      "(SELECT COUNT(*) FROM trades_offers WHERE guild_id = ? AND status = 'accepted' AND large = 1) AS trades",
-    [guildId, guildId],
+      "(SELECT COUNT(*) FROM trades_offers WHERE guild_id = ? AND status = 'accepted' AND large = 1) AS trades, " +
+      "(SELECT COUNT(*) FROM war_items WHERE guild_id = ? AND status = 'pending') AS diplomacy",
+    [guildId, guildId, guildId],
   );
   return {
     title: "Needs Review",
     emoji: "📬",
-    description: applications || trades
-      ? "Open a queue to review incoming applications or large trades awaiting confirmation."
-      : "You're all caught up. No applications or large trades are waiting for review.",
+    description: applications || trades || diplomacy
+      ? "Open a queue to review applications, large trades or diplomacy requests."
+      : "You're all caught up. No requests are waiting for review.",
     shortcuts: [
+      { category: "session", name: "create_rp", label: "Create new RP" },
       { category: "registration", name: "pending", label: `Applications (${applications})` },
       { category: "trade", name: "review", label: `Trades (${trades})` },
+      { category: "war", name: "review", label: `Diplomacy (${diplomacy})` },
     ],
   };
 }

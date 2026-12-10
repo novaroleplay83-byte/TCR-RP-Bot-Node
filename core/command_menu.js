@@ -37,6 +37,7 @@ function buttonRows(buttons) {
   return rows;
 }
 const CATEGORY_DETAILS = {
+  clock: { title: "RP Clock", emoji: "⏱️", summary: "Set the game speed, plan phases and post a live RP progress tracker." },
   panels: { title: "Panels", emoji: "📋", summary: "Create and publish panels. Manage their pages and buttons, or import and export panel layouts." },
   server: { title: "Server Settings", emoji: "⚙️", summary: "View the bot's server settings and choose the Neutral Admin role." },
   points: { title: "Points", emoji: "🏆", summary: "Award points, record wins, view player logs, and manage the leaderboard." },
@@ -45,6 +46,7 @@ const CATEGORY_DETAILS = {
   recap: { title: "Recaps", emoji: "📜", summary: "Manage maps, run recap events, and configure level thresholds." },
   registration: { title: "Registration", emoji: "📝", summary: "Review applications, manage nations and capacity, and configure registration." },
   rules: { title: "Rules", emoji: "📖", summary: "Edit rule pages, set their visibility and order, and publish the rules panel." },
+  session: { title: "RP Setup", emoji: "🧭", summary: "Create a public RP panel and manage its world map snapshots and event timeline." },
   trade: { title: "Trades", emoji: "🤝", summary: "Review large trades and configure the trade channel, expiry, and review threshold." },
   war: { title: "Diplomacy", emoji: "⚔️", summary: "Manage declarations, agreements, and ceasefires, and configure diplomacy channels." },
 };
@@ -65,6 +67,7 @@ function labelFor(name) {
 }
 
 function actionName(name) {
+  if (name === "create_rp") return "Create new RP";
   if (name === "text") return "Edit wording";
   if (name === "texts") return "List wording keys";
   if (name === "track_list") return "List tracks";
@@ -126,6 +129,7 @@ function actionLabel(option) {
     new TextInputBuilder()
       .setCustomId(name)
       .setRequired(Boolean(required))
+      .setMaxLength(option.max_length ?? 4000)
       .setStyle(type === "String" && !autocomplete ? TextInputStyle.Paragraph : TextInputStyle.Short),
   );
 }
@@ -292,19 +296,22 @@ class CommandMenu {
         custom_id: `${controlId}:home:nav_refresh`,
       }));
     }
-    view.add_item(container(
-      banner(bannerUrl, "A golden celestial compass over violet mountains and clouds"),
-      new ui.TextDisplay(
-        `-# ${REALM_NAME}\n## ${emoji ? `${emoji} ` : ""}${heading}\n${description ?? ""}`,
-      ),
-      ...buttonRows(categoryButtons),
-      { accent },
-    ));
     const actions = dashboard?.shortcuts ?? this.categories.get(category).commands.map(({ name }) => ({
       category,
       name,
       label: actionName(name),
     }));
+    const navigation = buttonRows(categoryButtons);
+    const actionComponentCount = actions.length + Math.ceil(actions.length / BUTTONS_PER_ROW);
+    const showBanner = 3 + navigation.length + categoryButtons.length + actionComponentCount <= 40;
+    view.add_item(container(
+      ...(showBanner ? [banner(bannerUrl, "A golden celestial compass over violet mountains and clouds")] : []),
+      new ui.TextDisplay(
+        `-# ${REALM_NAME}\n## ${emoji ? `${emoji} ` : ""}${heading}\n${description ?? ""}`,
+      ),
+      ...navigation,
+      { accent },
+    ));
     const buttons = actions.map((action) =>
       new ui.Button({
         custom_id: `${controlId}:${action.category}:${action.name}`,
@@ -313,15 +320,15 @@ class CommandMenu {
       }),
     );
     for (const row of buttonRows(buttons)) view.add_item(row);
-    const file = existingBanner ? undefined : new discord.File(BANNER_PATH, BANNER_FILENAME);
+    const file = showBanner && !existingBanner ? new discord.File(BANNER_PATH, BANNER_FILENAME) : undefined;
     return { view, file };
   }
 
   async openAction(interaction, group, command) {
     await requireCommandAccess(interaction, command.permission);
     if (!command.options?.length) {
-      const reviewAction = { registration: "pending", trade: "review" }[group.commandGroup.name];
-      if ((this.mode === "player" && command.name !== "cancel") || command.name === reviewAction) {
+      const browsing = { registration: ["pending"], trade: ["mine", "cancel", "review", "confirm", "reject"], war: ["review"] };
+      if ((this.mode === "player" && command.name !== "cancel") || browsing[group.commandGroup.name]?.includes(command.name) || command.name === "create_rp") {
         const guild = this.bot.guilds.cache.get(String(interaction.guild_id));
         await this.bot.runCommand(interaction, group, command, guild, () => undefined);
         return;
@@ -414,4 +421,12 @@ export async function openCommandMenu(interaction, mode) {
   const menu = new CommandMenu(interaction, mode);
   const payload = await menu.panelPayload(interaction);
   await interaction.response.send_message({ ...payload, ephemeral: true });
+}
+
+export async function openPlayerAction(interaction, category, name) {
+  const menu = new CommandMenu(interaction, "player");
+  const entry = menu.categories.get(category);
+  const command = entry?.commands.find((action) => action.name === name);
+  if (!command) throw new NotAuthorized("This action is no longer available.");
+  await menu.openAction(interaction, entry.group, command);
 }

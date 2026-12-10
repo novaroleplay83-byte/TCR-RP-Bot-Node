@@ -9,6 +9,7 @@ import {
   ApplicationCommandType,
   ApplicationIntegrationType,
   ButtonStyle,
+  ChannelType,
   ComponentType,
   CommandInteractionOptionResolver,
   GuildMember,
@@ -22,6 +23,8 @@ import { export_panel, import_panel } from "../core/panel_engine.js";
 import { get_neutral_role_id, is_staff, set_neutral_role_id } from "../core/perms.js";
 import { parse_nation_file } from "../cogs/registration.js";
 import { ApplyView } from "../ui/registration_ui.js";
+import { sessionPanel } from "../ui/session_setup.js";
+import { clockTime } from "../cogs/clock.js";
 
 const GUILD_ID = 123456789012345678n;
 const PLAYER = 222222222222222222n;
@@ -97,14 +100,16 @@ test("startup publishes the menu commands and every grouped slash command", asyn
   const expected = {
     tcr: "neutral_role settings",
     panel: "create list settings delete post refresh preview page_add page_edit page_set page_delete button_add button_edit button_set button_delete buttons export import",
+    clock: "setup post start pause phase_set phase_world phase_teaser phase_remove",
     points: "board me award win log post settings text texts",
     profile: "view bio visibility diary_add diary facts fact_set fact_remove setup text texts",
     progress: "view timeline board track_add track_edit track_delete track_list add set event post text texts",
     recap: "maps map level map_add map_edit map_image map_publish map_delete event_start event_stop event_status levels levels_set text texts",
     register: "apply status cancel pending approve deny reset setup nations nation_add nation_edit nation_remove nations_upload text texts",
     rules: "list show page_add page_edit page_delete page_move page_visible intro post text texts",
+    session: "create_rp timeline_add timeline_edit timeline_remove map_upload map_move map_remove",
     trade: "offer mine cancel review confirm reject setup text texts",
-    war: "declare propose wars treaties status setup end text texts",
+    war: "declare propose wars treaties status review setup end text texts",
   };
   assert.deepEqual(roots.map(({ name }) => name), ["rp", "admin", ...Object.keys(expected)]);
   for (const root of roots.slice(0, 2)) assert.equal(root.options, undefined);
@@ -121,6 +126,10 @@ test("startup publishes the menu commands and every grouped slash command", asyn
       [ApplicationCommandOptionType.String, true, true],
     ],
   );
+  const trade = roots.find(({ name }) => name === "trade");
+  for (const { options } of trade.options.filter(({ name }) => ["cancel", "confirm", "reject"].includes(name))) {
+    assert.deepEqual(options, []);
+  }
   for (const id of [
     "tcr:pb:7",
     "tcr:registration:a:3",
@@ -673,7 +682,7 @@ test("grouped slash commands enforce permissions and offer authorized autocomple
 
 test("/admin lists all staff actions for the bot admin and runs actions through the menu", async (t) => {
   const bot = await withBot(t);
-  const rawGuild = { id: String(GUILD_ID), ownerId: String(PLAYER) };
+  const rawGuild = { id: String(GUILD_ID), ownerId: String(PLAYER), members: { cache: new Map() } };
   const user = { id: "832827672287641630", username: "Bot admin" };
   const rawMember = Object.create(GuildMember.prototype, {
     id: { value: user.id },
@@ -741,7 +750,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   assert.equal(reply.components[0].type, ComponentType.Container);
   assert.match(menuTitle(), /Needs Review/);
   assert.match(menuTitle(), /all caught up/);
-  assert.deepEqual(actionRows().flat().map(({ label }) => label), ["Applications (0)", "Trades (0)"]);
+  assert.deepEqual(actionRows().flat().map(({ label }) => label), ["Create new RP", "Applications (0)", "Trades (0)", "Diplomacy (0)"]);
   assert.equal(headerPart(ComponentType.MediaGallery).items[0].media.url, "attachment://menu-banner.jpg");
   assert.equal(reply.files[0].name, "menu-banner.jpg");
   assert.equal(categoryButton("home").style, ButtonStyle.Primary);
@@ -761,13 +770,17 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
     [GUILD_ID, PLAYER, NEUTRAL_ROLE],
   );
   await click(navButton("Refresh"));
-  const [applications, trades] = actionRows().flat();
+  const [, applications, trades] = actionRows().flat();
   assert.equal(applications.label, "Applications (1)");
   assert.equal(trades.label, "Trades (1)");
   const panelsButton = categoryButton("panels");
   await click(applications);
   assert.match(readText(reply.components), /#1/);
   await click(trades);
+  const tradeSelect = reply.components[0].components.find(({ type }) => type === ComponentType.ActionRow).components[0];
+  assert.equal(tradeSelect.type, ComponentType.StringSelect);
+  assert.match(tradeSelect.options[0].description, /Ore/);
+  await click(tradeSelect, tradeSelect.options[0].value);
   assert.match(readText(reply.components), /Ore/);
   await click(panelsButton);
   assert.deepEqual(actionRows().map(({ length }) => length), [5, 5, 5, 3]);
@@ -810,7 +823,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
       assert.ok(modal.components.every(({ type }) => type === ComponentType.Label));
     }
   }
-  assert.equal(actionCount, 87);
+  assert.equal(actionCount, 103);
 
   await click(categoryButton("server"));
   await click(actionRows().flat().find(({ label }) => label === "Neutral role"));
@@ -870,7 +883,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   assert.match(menuTitle(), /Points\*\* · 42/);
   assert.match(menuTitle(), /Open trades\*\* · 1/);
   assert.equal(actionRows()[0][0].label, "Registration status");
-  const playerGroups = groups.filter(({ name }) => name !== "server" && name !== "panels");
+  const playerGroups = groups.filter(({ name }) => !["server", "panels", "session", "clock"].includes(name));
   assert.deepEqual(
     categoryKeys(),
     ["home", ...playerGroups.map(({ name }) => name)],
@@ -884,4 +897,316 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   await click(categoryButton("profile"), undefined, playerInput);
   await click(actionRows().flat().find(({ label }) => label === "Bio"), undefined, playerInput);
   assert.equal(modal.title, "Your profile bio");
+});
+
+test("Create new RP guides staff through setup and posts a persistent player panel", async (t) => {
+  const bot = await withBot(t);
+  const channelId = "333333333333333333";
+  const messageId = "444444444444444444";
+  const rawGuild = { id: String(GUILD_ID), ownerId: String(PLAYER), name: guild.name };
+  const user = { id: String(PLAYER), username: "Admin" };
+  const rawMember = Object.create(GuildMember.prototype, {
+    id: { value: user.id },
+    user: { value: user },
+    guild: { value: rawGuild },
+    permissions: { value: new PermissionsBitField(PermissionsBitField.Flags.Administrator) },
+  });
+  let reply;
+  let modal;
+  let posted;
+  const target = {
+    id: channelId, guildId: rawGuild.id, type: ChannelType.GuildText,
+    messages: { edit: async (id, payload) => {
+      assert.equal(id, messageId);
+      return target.send(payload);
+    } },
+    send(payload) {
+      posted = payload;
+      return { id: messageId, url: `https://discord.com/channels/${GUILD_ID}/${channelId}/${messageId}` };
+    },
+  };
+  t.mock.method(bot.channels, "fetch", async () => target);
+  const base = {
+    guild: rawGuild, guildId: rawGuild.id, user, member: rawMember,
+    isAutocomplete: () => false, isChatInputCommand: () => false,
+    isModalSubmit: () => false, isMessageComponent: () => false,
+    isStringSelectMenu: () => false,
+    reply: (payload) => { reply = payload; },
+    editReply: (payload) => { reply = payload; },
+    deferReply() { this.deferred = true; },
+    showModal: (payload) => { modal = payload; },
+  };
+  const buttons = (nodes) => nodes.flatMap((node) =>
+    node.type === ComponentType.Button ? [node] : buttons(node.components ?? []));
+  const find = (label, payload = reply) => buttons(payload.components).find((button) => button.label === label);
+  const click = (button, overrides = {}) => bot.handleInteraction({
+    ...base, customId: button.custom_id, isMessageComponent: () => true, ...overrides,
+  });
+  const step = async (label, fields) => {
+    await click(find(label));
+    assert.equal(modal.title, label);
+    await bot.handleInteraction({ ...base, isModalSubmit: () => true, customId: modal.custom_id, fields });
+  };
+
+  await bot.handleInteraction({ ...base, isChatInputCommand: () => true, commandName: "admin" });
+  await click(find("Create new RP"));
+  assert.equal(find("Publish RP panel").disabled, true);
+  await step("RP details", {
+    getTextInputValue: (key) => ({ title: "Winter campaign", key: "winter" })[key],
+    getSelectedChannels: () => ({ first: () => target }),
+  });
+  await step("Scenario and rules", {
+    getTextInputValue: (key) => ({ scenario: "The northern roads are frozen.", mechanic2: "Winter supply costs double." })[key] ?? "",
+  });
+  await step("Diplomacy procedures", {
+    getTextInputValue: () => "",
+    getSelectedUsers: () => new Map([[String(NEUTRAL_ROLE), {}]]),
+  });
+  await step("Trades and roster", { getTextInputValue: (key) => key === "trade" ? "List both sides of a deal." : "" });
+  const publish = find("Publish RP panel");
+  assert.equal(publish.disabled, false);
+  await click(publish);
+  assert.match(reply.content, /Published.*Winter campaign/);
+  assert.equal(posted.flags, MessageFlags.IsComponentsV2);
+  assert.equal(buttons(posted.components).length, 11);
+  assert.equal(bot.db.fetchval("SELECT message_id FROM panel_messages WHERE guild_id = ?", [GUILD_ID]), BigInt(messageId));
+  await click(publish);
+  assert.match(reply.content, /already.*posted/);
+  assert.equal(bot.db.fetchval("SELECT COUNT(*) FROM panel_messages"), 1);
+
+  const player = { member: undefined, user: { id: String(NEUTRAL_ROLE), username: "Player" } };
+  await click(find("RP scenario", posted), player);
+  assert.match(readText(reply.components), /northern roads are frozen/);
+  await click(find("Mechanics", posted), player);
+  await click(find("Mechanic 2"), player);
+  assert.match(readText(reply.components), /Winter supply costs double/);
+  await click(find("Trades", posted), player);
+  assert.match(readText(reply.components), /List both sides/);
+  await click(find("Offer a trade"), player);
+  assert.equal(modal.title, "Offer");
+  await click(find("War procedures", posted), player);
+  await click(find("Peace treaty"), player);
+  await click(find("Open private discussion"), player);
+  assert.equal(modal.title, "Peace treaty");
+  assert.equal(modal.components[0].component.type, ComponentType.UserSelect);
+
+  const oldScenario = find("RP scenario", posted);
+  const buttonId = Number(oldScenario.custom_id.split(":").at(-1));
+  await bot.panels.store.update_panel(GUILD_ID, "winter", { accent: 0x8b5cf6 });
+  await bot.panels.store.update_page(GUILD_ID, "winter", "home", { body: "The winter campaign begins." });
+  await bot.panels.store.update_button(GUILD_ID, buttonId, { label: "Campaign scenario" });
+  assert.deepEqual(await bot.panels.refresh({ ...guild, get_channel_or_thread: () => null }, "winter"), [1, 0]);
+  assert.match(readText(posted.components), /winter campaign begins/);
+  assert.equal(posted.components[0].accent_color, 0x8b5cf6);
+  assert.equal(find("Campaign scenario", posted).custom_id, oldScenario.custom_id);
+  await click(oldScenario, player);
+  assert.match(readText(reply.components), /northern roads are frozen/);
+});
+
+test("RP timeline and map snapshots remain isolated to their panel", async (t) => {
+  const bot = await withBot(t);
+  const session = bot.get_cog("Session");
+  const { interaction, replies } = mockInteraction(member(PLAYER, [], true));
+  for (const key of ["winter", "summer"]) {
+    await import_panel(bot.panels.store, GUILD_ID, sessionPanel({ title: key, key }));
+  }
+  await session.timelineAdd(interaction, "winter", "2026-12-16", "Armistice");
+  await session.timelineAdd(interaction, "winter", "2026-12-01", "Opening day");
+  await session.timelineAdd(interaction, "summer", "2026-05-05", "Summer event");
+  await assert.rejects(session.timelineEdit(interaction, "summer", 1, "2026-12-16", "Incorrect panel"), /not found/);
+  await assert.rejects(session.timelineAdd(interaction, "winter", "2026-02-31", "Invalid date"), /valid event date/);
+  await session.showTimeline({ interaction, panel: "winter" });
+  const timeline = readText(bot.components.payload(replies.at(-1)[0]).components);
+  assert.match(timeline, /Opening day[\s\S]*Armistice/);
+  assert.doesNotMatch(timeline, /Summer event/);
+
+  const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/M1sAAAAASUVORK5CYII=", "base64");
+  const upload = { size: image.length, read: async () => image };
+  await session.mapUpload(interaction, "winter", "Initial map", upload);
+  await session.mapUpload(interaction, "winter", "Later map", upload);
+  await session.mapMove(interaction, "winter", 2, 1);
+  await assert.rejects(session.mapRemove(interaction, "summer", 2), /not found/);
+  await session.showMaps({ interaction, panel: "winter" });
+  const map = bot.components.payload(replies.at(-1)[0]);
+  assert.match(readText(map.components), /Later map.*Snapshot #2/);
+  assert.deepEqual(map.files[0].attachment, image);
+  const panelId = session.panelId(GUILD_ID, "winter");
+  await bot.get_cog("Clock").openControl(interaction, panelId, "map");
+  assert.match(readText(bot.components.payload(replies.at(-1)[0]).components), /Initial map.*Snapshot #1/);
+});
+
+test("RP diplomacy discussions invite the selected players and tag only the Neutral Admins", async (t) => {
+  const bot = await withBot(t);
+  const session = bot.get_cog("Session");
+  const target = "444444444444444444";
+  const moderator = String(NEUTRAL_ROLE);
+  await import_panel(bot.panels.store, GUILD_ID, sessionPanel({ title: "Winter", key: "winter", admins: [moderator] }));
+  const { interaction, replies } = mockInteraction();
+  const invited = [];
+  const sent = [];
+  const requested = [];
+  t.mock.method(bot.channels, "fetch", async () => ({
+    guildId: String(GUILD_ID), type: ChannelType.GuildText,
+    permissionsFor: () => ({ has: () => true }),
+    guild: { members: { fetch: async () => ({ user: { bot: false } }) } },
+    threads: { create: async (options) => {
+      requested.push(options);
+      return { id: "333333333333333333", members: { add: async (id) => invited.push(id) }, send: async (message) => sent.push(message) };
+    } },
+  }));
+  await session.createDiscussion(interaction, "winter", "peace", { participants: [target], notes: "Discuss an in-game armistice. @everyone" });
+  assert.equal(requested[0].type, ChannelType.PrivateThread);
+  assert.equal(requested[0].invitable, false);
+  assert.deepEqual(invited, [String(PLAYER), target, moderator]);
+  assert.deepEqual(sent[0].allowedMentions, { parse: [], users: [moderator], repliedUser: false });
+  assert.match(sent[0].content, /in-game armistice/);
+  assert.doesNotMatch(replies.at(-1)[0], /armistice/);
+});
+
+test("players can act on distinct offers to the same recipient and staff can review them", async (t) => {
+  const bot = await withBot(t);
+  const trades = bot.get_cog("Trades");
+  const sent = [];
+  const channel = {
+    id: 10,
+    send: async ({ view }) => {
+      sent.push(bot.components.payload({ view }));
+      return { id: sent.length };
+    },
+    get_partial_message: () => ({ edit: async () => {} }),
+  };
+  const server = { ...guild, get_channel: () => channel };
+  const withServer = (user) => {
+    const { interaction, replies } = mockInteraction(user);
+    interaction.guild = server;
+    return { interaction, replies };
+  };
+  bot.db.execute("INSERT INTO trades_settings (guild_id, channel_id, large_threshold) VALUES (?, 10, 1)", [GUILD_ID]);
+  const [first, second] = await Promise.all([
+    trades.create_offer(withServer().interaction, NEUTRAL_ROLE, "Gold\nIron", "Grain", "First offer"),
+    trades.create_offer(withServer().interaction, NEUTRAL_ROLE, "Tools", "Wood", "Second offer"),
+  ]);
+  assert.notEqual(first, second);
+  assert.equal(sent.length, 2);
+  assert.match(readText(sent[0].components), /Gold, Iron|Tools/);
+  for (const payload of sent) {
+    const row = payload.components[0].components.find(({ type }) => type === ComponentType.ActionRow);
+    assert.deepEqual(row.components.map(({ label }) => label), ["Accept", "Decline", "Cancel"]);
+  }
+  const inbox = withServer(member(NEUTRAL_ROLE));
+  await trades.mine(inbox.interaction);
+  const selector = inbox.replies[0][0].view.children[0].children[2].children[0];
+  assert.deepEqual(new Set(selector.toJSON().options.map(({ value }) => Number(value))), new Set([first, second]));
+  assert.equal(inbox.replies[0][0].ephemeral, true);
+  await selector.callback(inbox.interaction, [String(first)]);
+  const detail = inbox.replies.at(-1)[0].view.children[0].children[2].children;
+  await detail.find((button) => button.builder.data.label === "Accept").callback(inbox.interaction);
+  await trades.button_action(withServer(member(NEUTRAL_ROLE)).interaction, "a", second);
+
+  const staff = withServer(member(PLAYER + 100n, [], true));
+  await trades.review(staff.interaction);
+  const queue = staff.replies[0][0].view.children[0].children[2].children[0];
+  assert.equal(queue.toJSON().options.length, 2);
+  await queue.callback(staff.interaction, [String(first)]);
+  const reviewButtons = staff.replies.at(-1)[0].view.children[0].children[2].children;
+  await reviewButtons.find((button) => button.builder.data.label === "Confirm").callback(staff.interaction);
+  await trades.staff_reject(withServer(member(PLAYER + 100n, [], true)).interaction, second, "Revise the terms.");
+  assert.equal((await trades.offer(GUILD_ID, first)).status, "completed");
+  assert.equal((await trades.offer(GUILD_ID, second)).status, "rejected");
+  const stranger = withServer(member(PLAYER + 800n));
+  await trades.mine(stranger.interaction);
+  assert.match(readText(bot.components.payload(stranger.replies.at(-1)[0]).components), /no trades/);
+});
+
+test("treaty proposals reach staff and approval preserves visibility", async (t) => {
+  const bot = await withBot(t);
+  const war = bot.get_cog("War");
+  const notifications = [];
+  const announcements = [];
+  const reviewChannel = {
+    id: 11,
+    send: async ({ view }) => { notifications.push(bot.components.payload({ view })); return { id: 12 }; },
+    get_partial_message: () => ({ edit: async () => {} }),
+  };
+  const publicChannel = { id: 13, send: async (payload) => announcements.push(payload) };
+  const server = { ...guild, get_channel: (id) => id === 11 ? reviewChannel : id === 13 ? publicChannel : null };
+  const staff = mockInteraction(member(PLAYER, [], true));
+  staff.interaction.guild = server;
+  bot.db.execute("INSERT INTO war_settings (guild_id, review_channel_id, public_channel_id) VALUES (?, 11, 13)", [GUILD_ID]);
+  await war.propose(staff.interaction, member(NEUTRAL_ROLE), { value: "peace" }, "Private terms stay private.", { value: "private" });
+  assert.equal(notifications.length, 1);
+  assert.match(readText(notifications[0].components), /Private terms stay private/);
+  const proposal = notifications[0].components[0].components.find(({ type }) => type === ComponentType.ActionRow);
+  assert.deepEqual(proposal.components.map(({ label }) => label), ["Approve", "Deny"]);
+  const id = Number(proposal.components[0].custom_id.split(":").at(-1));
+  await war.review_action(staff.interaction, "ta", id, "");
+  assert.equal((await war.item(GUILD_ID, id)).status, "active");
+  assert.equal(announcements.length, 0);
+  assert.match(readText(bot.components.payload(staff.replies.at(-1)[0]).components), /approved and recorded/);
+
+  bot.db.execute("UPDATE war_settings SET review_channel_id = NULL WHERE guild_id = ?", [GUILD_ID]);
+  await war.propose(staff.interaction, member(NEUTRAL_ROLE), "alliance", "Mutual defence.");
+  const queue = mockInteraction(member(PLAYER, [], true));
+  await war.review(queue.interaction);
+  const select = queue.replies[0][0].view.children[0].children[2].children[0];
+  assert.match(select.toJSON().options[0].label, /Alliance/);
+  assert.match(select.toJSON().options[0].description, /Mutual defence/);
+});
+
+test("the public RP clock preserves elapsed time and keeps future surprises private", async (t) => {
+  const bot = await withBot(t);
+  const clock = bot.get_cog("Clock");
+  const panelId = await bot.panels.store.create_panel(GUILD_ID, "winter", "Winter campaign");
+  const staff = mockInteraction(member(PLAYER, [], true));
+  const edits = [];
+  const channel = {
+    id: 19,
+    send: async () => ({ id: 20, jump_url: "https://discord.com/channels/1/19/20" }),
+    get_partial_message: () => ({ edit: async ({ view }) => edits.push(bot.components.payload({ view })) }),
+  };
+  t.mock.method(bot, "get_channel", () => channel);
+  await clock.configure(staff.interaction, "winter", 4, 60);
+  await clock.setPhase(staff.interaction, "winter", 1, "Opening", "Choose your nation.");
+  await clock.setWorld(staff.interaction, "winter", 1, "Summer", { value: "Peace" }, { value: "Closed" });
+  await clock.setPhase(staff.interaction, "winter", 3, "Hidden winter invasion", "Secret phase details", true);
+  await clock.setTeaser(staff.interaction, "winter", 3, "Cold winds are coming.");
+  bot.db.execute("INSERT INTO panel_messages (guild_id, panel_id, channel_id, message_id) VALUES (?, ?, 19, 21)", [GUILD_ID, panelId]);
+  await clock.start(staff.interaction, "winter");
+  assert.equal(bot.db.fetchval("SELECT message_id FROM rp_clock_messages WHERE panel_id = ?", [panelId]), 20);
+  const before = readText(edits.at(-1).components);
+  assert.match(before, /Day 1.*Running.*4×/);
+  assert.match(before, /Summer · Peace period · Trades closed/);
+  assert.match(before, /Cold winds are coming/);
+  assert.doesNotMatch(before, /Hidden winter invasion|Secret phase details/);
+
+  const player = mockInteraction(member(NEUTRAL_ROLE));
+  await clock.openControl(player.interaction, panelId, "timeline");
+  const timeline = player.replies.at(-1)[0];
+  assert.equal(timeline.ephemeral, true);
+  const lines = readText(bot.components.payload(timeline).components);
+  assert.match(lines, /Days 1–2.*Opening/);
+  assert.doesNotMatch(lines, /Hidden winter invasion|Secret phase details/);
+
+  const initial = clock.state(GUILD_ID, panelId);
+  assert.equal(clockTime(initial, initial.anchor + 1800).day, 3);
+  const timer = bot.db.fetchone("SELECT id, guild_id FROM timers WHERE id = ?", [initial.timer_id]);
+  bot.db.execute("UPDATE rp_clocks SET anchor = anchor - 1850 WHERE panel_id = ?", [panelId]);
+  await clock.rollover({ ...timer, payload: { panelId } });
+  assert.match(readText(edits.at(-1).components), /Day 3[\s\S]*Hidden winter invasion/);
+  const running = clock.state(GUILD_ID, panelId);
+  assert.notEqual(running.timer_id, initial.timer_id);
+  await clock.pause(staff.interaction, "winter");
+  const paused = clock.state(GUILD_ID, panelId);
+  assert.equal(paused.anchor, null);
+  assert.equal(paused.timer_id, null);
+  assert.equal(clockTime(paused, running.anchor + 10000).day, 3);
+  await clock.configure(staff.interaction, "winter", 2, 60);
+  await clock.start(staff.interaction, "winter");
+  const resumed = clock.state(GUILD_ID, panelId);
+  assert.equal(clockTime(resumed, resumed.anchor).day, 3);
+  assert.equal(resumed.elapsed_days, paused.elapsed_days);
+  const timerBeforeRestore = resumed.timer_id;
+  await clock.restore();
+  assert.notEqual(clock.state(GUILD_ID, panelId).timer_id, timerBeforeRestore);
+  assert.match(readText(edits.at(-1).components), /Day 3[\s\S]*Hidden winter invasion/);
 });

@@ -220,7 +220,7 @@ export class PanelStore {
     return panel_id;
   }
   async update_panel(guild_id, key, fields = {}) {
-    let sets;
+    const keys = Object.keys(fields);
     const allowed = new Set([
       "title",
       "banner_url",
@@ -228,17 +228,15 @@ export class PanelStore {
       "footer",
       "home_page",
     ]);
-    const bad = new Set(fields) - allowed;
-    if (hasValue(bad)) {
-      throw new ValueError(`Unknown panel fields: ${asText(bad)}`);
+    const unknown = keys.filter((field) => !allowed.has(field));
+    if (unknown.length) {
+      throw new ValueError(`Unknown panel fields: ${unknown.join(", ")}`);
     }
     if (!hasValue(await this.get_panel(guild_id, key))) {
       throw new PanelError(`Panel \`${asText(key)}\` not found.`);
     }
-    if (hasValue(fields)) {
-      sets = [
-        ...iterable([...iterable(fields)].map((k) => `${asText(k)} = ?`)),
-      ].join(", ");
+    if (keys.length) {
+      const sets = keys.map((field) => `${field} = ?`).join(", ");
       this.db.execute(
         `UPDATE panels SET ${asText(sets)} WHERE guild_id = ? AND key = ?`,
         [...Object.values(fields), guild_id, key],
@@ -315,7 +313,7 @@ export class PanelStore {
     );
   }
   async update_page(guild_id, panel_key, page_key, fields = {}) {
-    let sets;
+    const keys = Object.keys(fields);
     const allowed = new Set([
       "title",
       "body",
@@ -324,9 +322,9 @@ export class PanelStore {
       "visible",
       "ephemeral",
     ]);
-    const bad = new Set(fields) - allowed;
-    if (hasValue(bad)) {
-      throw new ValueError(`Unknown page fields: ${asText(bad)}`);
+    const unknown = keys.filter((field) => !allowed.has(field));
+    if (unknown.length) {
+      throw new ValueError(`Unknown page fields: ${unknown.join(", ")}`);
     }
     const panel = await this.get_panel(guild_id, panel_key);
     const page = hasValue(panel)
@@ -350,10 +348,8 @@ export class PanelStore {
         fields[flag] = integer(hasValue(fields[flag]));
       }
     }
-    if (hasValue(fields)) {
-      sets = [
-        ...iterable([...iterable(fields)].map((k) => `${asText(k)} = ?`)),
-      ].join(", ");
+    if (keys.length) {
+      const sets = keys.map((field) => `${field} = ?`).join(", ");
       this.db.execute(`UPDATE panel_pages SET ${asText(sets)} WHERE id = ?`, [
         ...Object.values(fields),
         page["id"],
@@ -463,7 +459,7 @@ export class PanelStore {
     );
   }
   async update_button(guild_id, button_id, fields = {}) {
-    let sets;
+    const keys = Object.keys(fields);
     const allowed = new Set([
       "label",
       "emoji",
@@ -475,9 +471,9 @@ export class PanelStore {
       "visible",
       "ephemeral",
     ]);
-    const bad = new Set(fields) - allowed;
-    if (hasValue(bad)) {
-      throw new ValueError(`Unknown button fields: ${asText(bad)}`);
+    const unknown = keys.filter((field) => !allowed.has(field));
+    if (unknown.length) {
+      throw new ValueError(`Unknown button fields: ${unknown.join(", ")}`);
     }
     const row = await this.get_button(button_id);
     if (!hasValue(row) || row["guild_id"] !== guild_id) {
@@ -499,10 +495,8 @@ export class PanelStore {
         fields[flag] = integer(hasValue(fields[flag]));
       }
     }
-    if (hasValue(fields)) {
-      sets = [
-        ...iterable([...iterable(fields)].map((k) => `${asText(k)} = ?`)),
-      ].join(", ");
+    if (keys.length) {
+      const sets = keys.map((field) => `${field} = ?`).join(", ");
       this.db.execute(`UPDATE panel_buttons SET ${asText(sets)} WHERE id = ?`, [
         ...Object.values(fields),
         button_id,
@@ -986,15 +980,15 @@ export class PanelEngine {
     let action, body, ctx, target, view;
     const guild = interaction.guild;
     const btn = await this.store.get_button(button_id);
-    if (guild === null || btn === null || btn["guild_id"] !== guild.id) {
+    if (guild === null || btn === null || btn["guild_id"] !== guild.id || !btn.visible) {
       throw new PanelError("This button no longer exists.");
     }
     const page = this.db.fetchone("SELECT * FROM panel_pages WHERE id = ?", [
       btn["page_id"],
     ]);
-    const panel = hasValue(page)
+    const panel = page?.visible
       ? await this.store.panel_by_id(page["panel_id"])
-      : page;
+      : null;
     if (!hasValue(panel)) {
       throw new PanelError("This button no longer exists.");
     }
@@ -1063,7 +1057,7 @@ export class PanelEngine {
     });
     this.db.execute(
       "INSERT OR IGNORE INTO panel_messages (guild_id, panel_id, channel_id, message_id) VALUES (?,?,?,?)",
-      [guild.id, panel["id"], msg.channel.id, msg.id],
+      [guild.id, panel["id"], channel.id, msg.id],
     );
     return msg;
   }

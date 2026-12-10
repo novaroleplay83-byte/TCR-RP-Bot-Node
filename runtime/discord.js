@@ -35,7 +35,7 @@ function memoize(raw, create) {
 }
 
 export function message(raw) {
-  return { raw, id: integer(raw.id) };
+  return { raw, id: integer(raw.id), jump_url: raw.url };
 }
 
 export function channel(raw, components) {
@@ -491,10 +491,12 @@ export class Components {
       ephemeral,
       view,
       file,
+      attachments,
     } = typeof content === "string" ? options : (content ?? options);
     const result = { allowedMentions: allowed_mentions };
     if (typeof content === "string") result.content = content.slice(0, 2000);
     if (file) result.files = [file];
+    if (attachments) result.attachments = attachments;
     let flags = ephemeral ? MessageFlags.Ephemeral : 0;
     if (view) {
       flags |= MessageFlags.IsComponentsV2;

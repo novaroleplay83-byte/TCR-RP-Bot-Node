@@ -9,6 +9,7 @@ import {
 } from "../runtime/values.js";
 import { discord } from "../runtime/discord.js";
 import { ui } from "../runtime/discord.js";
+import { is_staff } from "../core/perms.js";
 
 /**
  * Helpers for the trades cog: errors, notices, persistent accept/decline buttons, modals.
@@ -71,7 +72,7 @@ export function get_cog(interaction) {
 /** Accept / Decline / Cancel on a trade message. Persistent: the offer id is in the custom_id. */
 export class TradeButton extends ui.DynamicItem {
   static template = new RegExp("^tcr:trade:(?<k>[adc]):(?<id>[0-9]+)$");
-  constructor(k, offer_id, label = "", emoji = null) {
+  constructor(k, offer_id, { label = "", emoji = null } = {}) {
     const style = {
       a: discord.ButtonStyle.success,
       d: discord.ButtonStyle.danger,
@@ -101,6 +102,129 @@ export class TradeButton extends ui.DynamicItem {
 
 export function row(...buttons) {
   return new ui.ActionRow(...buttons);
+}
+
+const PAGE_SIZE = 25;
+const statuses = {
+  open: "Open", accepted: "Awaiting staff", completed: "Completed",
+  cancelled: "Cancelled", declined: "Declined", rejected: "Rejected", expired: "Expired",
+};
+
+function tradeButton(label, callback, style) {
+  const button = new ui.Button({ label, style });
+  button.callback = (interaction) => guarded(interaction, () => callback(interaction));
+  return button;
+}
+
+export class TradeBrowser {
+  constructor(cog, interaction, mode) {
+    this.cog = cog;
+    this.userId = interaction.user.id;
+    this.guildId = interaction.guild_id;
+    this.mode = mode;
+  }
+
+  async check(interaction) {
+    if (interaction.guild_id !== this.guildId || interaction.user.id !== this.userId) {
+      throw new TradeError("Open your own trade menu to use these controls.");
+    }
+    if (this.mode === "review" && !(await is_staff(this.cog.db, interaction.user))) {
+      throw new TradeError(await this.cog.t(this.guildId, "not_staff"));
+    }
+  }
+
+  async render(interaction, title, text, rows, edit) {
+    const view = new ui.LayoutView({ timeout: 600 });
+    view.interaction_check = (click) => click.user.id === this.userId && click.guild_id === this.guildId;
+    view.add_item(theme.container(theme.text(`## ${title}`), theme.text(text), ...rows));
+    if (edit) await interaction.response.edit_message({ view });
+    else await interaction.response.send_message({ view, ephemeral: true });
+  }
+
+  option(interaction, offer) {
+    const party = (id) => interaction.guild.get_member(id)?.display_name ?? this.cog.bot.get_user(id)?.name;
+    const outgoing = offer.proposer_id === this.userId;
+    const player = party(outgoing ? offer.recipient_id : offer.proposer_id);
+    const heading = this.mode === "review"
+      ? `${party(offer.proposer_id) ?? "Proposer"} → ${party(offer.recipient_id) ?? "Recipient"}`
+      : `${outgoing ? "To" : "From"} ${player ?? "player"} · ${statuses[offer.status] ?? offer.status}`;
+    const summarize = (text) => text.replace(/\s+/g, " ").slice(0, 36);
+    return {
+      value: String(offer.id),
+      label: heading.slice(0, 100),
+      description: `${summarize(offer.gives)} ↔ ${summarize(offer.wants)} · #${offer.id}`,
+    };
+  }
+
+  async show(interaction, page = 0, edit = false) {
+    await guarded(interaction, async () => {
+      await this.check(interaction);
+      const offers = this.cog.tradeQueue(this.guildId, this.userId, this.mode, page * PAGE_SIZE, PAGE_SIZE + 1);
+      if (!offers.length && page > 0) return await this.show(interaction, page - 1, edit);
+      const title = { mine: "My trades", cancel: "Cancel an offer", review: "Trades awaiting review" }[this.mode];
+      const order = offers.slice(0, PAGE_SIZE);
+      if (!order.length) {
+        await this.render(interaction, title, "There are no trades to show here.", [], edit);
+        return;
+      }
+      const menu = new ui.Select({
+        placeholder: "Choose a trade", min_values: 1, max_values: 1,
+        options: order.map((offer) => this.option(interaction, offer)),
+      });
+      menu.callback = (click, [value]) => guarded(click, async () => {
+        const id = order.find((offer) => String(offer.id) === value)?.id;
+        if (id === undefined) throw new TradeError("Choose a trade from this menu.");
+        await this.detail(click, id, page);
+      });
+      const navigation = [];
+      if (page > 0) navigation.push(tradeButton("Previous", (click) => this.show(click, page - 1, true)));
+      if (offers.length > PAGE_SIZE) navigation.push(tradeButton("Next", (click) => this.show(click, page + 1, true)));
+      await this.render(interaction, title, "Select an offer to see its terms and available actions.",
+        [row(menu), ...(navigation.length ? [row(...navigation)] : [])], edit);
+    });
+  }
+
+  async detail(interaction, id, page) {
+    await this.check(interaction);
+    const offer = await this.cog.offer(this.guildId, id);
+    const outgoing = offer.proposer_id === this.userId;
+    const incoming = offer.recipient_id === this.userId;
+    const review = this.mode === "review";
+    if (!review && !outgoing && !incoming) throw new TradeError("This trade belongs to other players.");
+    const buttons = [];
+    if (review && offer.status === "accepted" && offer.large) {
+      buttons.push(
+        tradeButton("Confirm", (click) => this.cog.staff_confirm(click, id), discord.ButtonStyle.success),
+        tradeButton("Reject", (click) => click.response.send_modal(new TradeRejectModal(this.cog, id)), discord.ButtonStyle.danger),
+      );
+    } else if (!review && offer.status === "open") {
+      if (outgoing) buttons.push(tradeButton("Cancel offer", (click) => this.cog.button_action(click, "c", id), discord.ButtonStyle.danger));
+      else buttons.push(
+        tradeButton("Accept", (click) => this.cog.button_action(click, "a", id), discord.ButtonStyle.success),
+        tradeButton("Decline", (click) => this.cog.button_action(click, "d", id), discord.ButtonStyle.danger),
+      );
+    }
+    buttons.push(tradeButton("Back to trades", (click) => this.show(click, page, true)));
+    const terms = await this.cog.t(this.guildId, "offer_body", {
+      proposer: `<@${offer.proposer_id}>`, recipient: `<@${offer.recipient_id}>`,
+      gives: offer.gives.replaceAll("\n", ", "), wants: offer.wants.replaceAll("\n", ", "), note: offer.note,
+    });
+    await this.render(interaction, `Trade #${id}`, `**${statuses[offer.status] ?? offer.status}**\n\n${terms}`, [row(...buttons)], true);
+  }
+}
+
+class TradeRejectModal extends ui.Modal {
+  constructor(cog, offerId) {
+    super({ title: "Reject trade" });
+    this.cog = cog;
+    this.offerId = offerId;
+    this.reason = new ui.TextInput({ label: "Reason (optional)", max_length: 300, required: false, style: discord.TextStyle.paragraph });
+    this.add_item(this.reason);
+  }
+
+  async on_submit(interaction) {
+    await guarded(interaction, () => this.cog.staff_reject(interaction, this.offerId, this.reason.value));
+  }
 }
 
 /** Edit one wording key. Leave empty to restore the default. */

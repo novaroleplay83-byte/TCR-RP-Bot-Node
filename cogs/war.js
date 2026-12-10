@@ -13,7 +13,6 @@ import {
   isInstance,
   iterable,
   now as unixTime,
-  repeatOrMultiply,
 } from "../runtime/values.js";
 import {
   ReviewButton,
@@ -72,11 +71,13 @@ export const log = getLogger("tcr.war");
 export const NAMESPACE = "war";
 export const VISIBILITIES = ["public", "private", "secret"];
 export const TREATY_KINDS = ["alliance", "peace", "trade"];
+const visibilityOptions = (values) => values.map((value) => ({ name: value[0].toUpperCase() + value.slice(1), value }));
 export const MAX_OPEN = 5;
 export const MAX_TERMS = 800;
 export const CEASEFIRE_KIND = "ceasefire";
 export const MIGRATIONS = [
   "\n    CREATE TABLE war_settings (\n        guild_id          INTEGER PRIMARY KEY,\n        review_channel_id INTEGER,\n        public_channel_id INTEGER,\n        ceasefire_hours   INTEGER NOT NULL DEFAULT 24\n    );\n    CREATE TABLE war_texts (\n        guild_id INTEGER NOT NULL,\n        key      TEXT    NOT NULL,\n        value    TEXT    NOT NULL,\n        PRIMARY KEY (guild_id, key)\n    );\n    CREATE TABLE war_items (\n        id                INTEGER PRIMARY KEY AUTOINCREMENT,\n        guild_id          INTEGER NOT NULL,\n        kind              TEXT    NOT NULL,\n        status            TEXT    NOT NULL DEFAULT 'pending',\n        visibility        TEXT    NOT NULL DEFAULT 'public',\n        party_a           INTEGER NOT NULL,\n        party_b           INTEGER NOT NULL,\n        requester_id      INTEGER NOT NULL,\n        summary           TEXT    NOT NULL DEFAULT '',\n        review_channel_id INTEGER,\n        review_message_id INTEGER,\n        post_channel_id   INTEGER,\n        ceasefire_until   REAL,\n        timer_id          INTEGER,\n        created_at        REAL    NOT NULL,\n        decided_at        REAL,\n        reviewer_id       INTEGER\n    );\n    CREATE INDEX war_items_guild ON war_items (guild_id, status, kind);\n    ",
+  "UPDATE war_items SET status = 'pending', reviewer_id = NULL, decided_at = NULL WHERE status = 'approved';",
 ];
 export const DEFAULT_TEXTS = {
   not_staff:
@@ -105,6 +106,7 @@ export const DEFAULT_TEXTS = {
   bad_type: "Type must be one of: alliance, peace, trade.",
   bad_visibility: "Visibility must be public, private or secret.",
   submitted: "Submitted. Admins will review it.",
+  submitted_queue: "Submitted. Staff can open **Admin → Diplomacy → Review** to make a decision.",
   setup_saved: "War settings saved.",
   text_saved: "Text `{key}` saved.",
   text_reset: "Text `{key}` reset to its default.",
@@ -142,8 +144,8 @@ export class War extends commands.GroupCog {
           name: "visibility",
           type: "String",
           required: false,
-          description:
-            "public, private or secret (secret is for treaties only)",
+          description: "Who can see this declaration",
+          choices: visibilityOptions(["public", "private"]),
         },
       ],
     },
@@ -175,12 +177,14 @@ export class War extends commands.GroupCog {
           type: "String",
           required: true,
           description: "The terms",
+          max_length: MAX_TERMS,
         },
         {
           name: "visibility",
           type: "String",
           required: false,
           description: "public, private or secret",
+          choices: visibilityOptions(VISIBILITIES),
         },
       ],
     },
@@ -200,6 +204,7 @@ export class War extends commands.GroupCog {
       method: "status",
       options: [{ name: "item_id", type: "Integer", required: true }],
     },
+    { name: "review", description: "Review pending declarations and treaties", method: "review", permission: "staff" },
     {
       name: "setup",
       description:
@@ -325,7 +330,7 @@ export class War extends commands.GroupCog {
     }
     return row;
   }
-  async open_count(gid) {
+  open_count(gid) {
     return this.db.fetchval(
       "SELECT COUNT(*) FROM war_items WHERE guild_id = ? AND status = 'pending'",
       [gid],
@@ -333,12 +338,15 @@ export class War extends commands.GroupCog {
     );
   }
   /** Public items: everyone. Private and secret items: the two parties and admins. */
-  can_see(row, member) {
+  async can_see(row, member) {
+    if (["pending", "denied"].includes(row.status)) {
+      return row.requester_id === member.id || await is_staff(this.db, member);
+    }
     if (row["visibility"] === "public") {
       return true;
     }
     return (
-      contains([row["party_a"], row["party_b"]], member.id) || is_admin(member)
+      contains([row["party_a"], row["party_b"]], member.id) || await is_staff(this.db, member)
     );
   }
   async _check_request(gid, a_id, b_id, visibility) {
@@ -348,64 +356,43 @@ export class War extends commands.GroupCog {
     if (!contains(VISIBILITIES, visibility)) {
       throw new WarError(await this.t(gid, "bad_visibility"));
     }
-    if ((await this.open_count(gid)) >= MAX_OPEN) {
-      throw new WarError(await this.t(gid, "too_many_open", { max: MAX_OPEN }));
-    }
   }
   /** Store a request as pending and post it to the admin review channel. Nothing is announced yet. */
   async submit(interaction, kind, party_a, party_b, visibility, summary) {
     const gid = interaction.guild_id || 0;
-    visibility = visibility.trim().toLowerCase();
+    visibility = (visibility?.value ?? visibility ?? "public").trim().toLowerCase();
     summary = summary.trim();
+    if (party_b.bot) throw new WarError("Select another player in this server.");
+    if (!summary) throw new WarError("Enter the reason or treaty terms before submitting.");
     if (lengthOf(summary) > MAX_TERMS) {
       throw new WarError(
         await this.t(gid, "terms_too_long", { max: MAX_TERMS }),
       );
     }
     await this._check_request(gid, party_a.id, party_b.id, visibility);
+    await interaction.response.defer({ ephemeral: true });
     const cfg = await this.settings(gid);
-    const item_id = this.db.execute(
-      "INSERT INTO war_items (guild_id, kind, status, visibility, party_a, party_b, requester_id, summary, created_at) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
-      [
-        gid,
-        kind,
-        visibility,
-        party_a.id,
-        party_b.id,
-        interaction.user.id,
-        summary,
-        unixTime(),
-      ],
-    );
-    await this._post_review(
-      interaction.guild,
-      item_id,
-      kind,
-      party_a,
-      party_b,
-      visibility,
-      summary,
-      cfg,
-    );
-    await notice(interaction, await this.t(gid, "submitted"));
+    const tooMany = await this.t(gid, "too_many_open", { max: MAX_OPEN });
+    const item_id = this.db.transaction(() => {
+      if (this.open_count(gid) >= MAX_OPEN) throw new WarError(tooMany);
+      return this.db.execute(
+        "INSERT INTO war_items (guild_id, kind, visibility, party_a, party_b, requester_id, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [gid, kind, visibility, party_a.id, party_b.id, interaction.user.id, summary, unixTime()],
+      );
+    });
+    const posted = await this._post_review(interaction.guild, await this.item(gid, item_id), cfg);
+    await notice(interaction, await this.t(gid, posted ? "submitted" : "submitted_queue"));
     return item_id;
   }
   /** Review messages go to the admin review channel only, never to the public channel. */
-  async _post_review(guild, item_id, kind, a, b, visibility, summary, cfg) {
-    let approve_k, deny_k, msg;
-    const ch = hasValue(cfg["review_channel_id"])
-      ? guild.get_channel(cfg["review_channel_id"])
-      : null;
-    if (!hasValue(isInstance(ch, discord.TextChannel))) {
-      return null;
-    }
-    const gid = guild.id;
-    [approve_k, deny_k] = kind === "war" ? ["wa", "wd"] : ["ta", "td"];
+  async _review_view(item) {
+    const { guild_id: gid, id: item_id, kind, party_a, party_b, requester_id, visibility, summary } = item;
+    const [approve_k, deny_k] = kind === "war" ? ["wa", "wd"] : ["ta", "td"];
     const body = await this.t(gid, "review_body", {
-      requester: `<@${asText(a.id)}>`,
+      requester: `<@${requester_id}>`,
       kind,
-      a: a.mention,
-      b: b.mention,
+      a: `<@${party_a}>`,
+      b: `<@${party_b}>`,
       visibility,
       summary: summary || "-",
     });
@@ -429,21 +416,25 @@ export class War extends commands.GroupCog {
         theme.text(theme.footer()),
       ),
     );
+    return view;
+  }
+  async _post_review(guild, item, cfg) {
+    if (!cfg.review_channel_id) return null;
     try {
-      msg = await ch.send({ view });
+      const ch = guild.get_channel(cfg.review_channel_id) ?? await this.bot.fetch_channel(cfg.review_channel_id);
+      if (!ch?.send) return null;
+      const msg = await ch.send({ view: await this._review_view(item) });
+      this.db.execute(
+        "UPDATE war_items SET review_channel_id = ?, review_message_id = ? WHERE id = ? AND guild_id = ?",
+        [ch.id, msg.id, item.id, item.guild_id],
+      );
+      const current = await this.item(item.guild_id, item.id);
+      if (current.status !== "pending") await this._close_review(guild, current, `Decision: ${current.status}`);
+      return msg.id;
     } catch (error) {
-      if (isInstance(error, discord.HTTPException)) {
-        log.warning("Could not post review for item %s", item_id);
-        return null;
-      } else {
-        throw error;
-      }
+      log.warning("Could not post review for item %s: %s", item.id, error.message);
+      return null;
     }
-    this.db.execute(
-      "UPDATE war_items SET review_channel_id = ?, review_message_id = ? WHERE id = ?",
-      [ch.id, msg.id, item_id],
-    );
-    return msg.id;
   }
   /** Replace the buttons on a review message with the final decision. */
   async _close_review(guild, row, status_line) {
@@ -473,11 +464,7 @@ export class War extends commands.GroupCog {
         .get_partial_message(row["review_message_id"])
         .edit({ view });
     } catch (error) {
-      if (isInstance(error, discord.HTTPException)) {
-        log.warning("Could not update review message for item %s", row["id"]);
-      } else {
-        throw error;
-      }
+      log.warning("Could not update review message for item %s: %s", row.id, error.message);
     }
   }
   /** k is wa/wd (war) or ta/td (treaty). The buttons already check admin; this checks again. */
@@ -487,17 +474,28 @@ export class War extends commands.GroupCog {
       throw new WarError(await this.t(gid, "not_staff"));
     }
     const row = await this.item(gid, item_id);
+    if ((row.kind === "war") !== (k[0] === "w")) throw new WarError(await this.t(gid, "not_found"));
+    await interaction.response.defer({ ephemeral: true });
     const approve = k[1] === "a";
-    const cur = this.db.conn.execute(
-      "UPDATE war_items SET status = ?, reviewer_id = ?, decided_at = ? WHERE id = ? AND status = 'pending'",
-      [
-        hasValue(approve) ? "approved" : "denied",
-        interaction.user.id,
-        unixTime(),
-        item_id,
-      ],
-    );
-    if (cur.rowcount === 0) {
+    const cfg = approve ? await this.settings(gid) : null;
+    const a = `<@${row.party_a}>`;
+    const b = `<@${row.party_b}>`;
+    const decidedAt = unixTime();
+    const until = approve && row.kind === "war" ? decidedAt + (cfg.ceasefire_hours || 24) * 3600 : null;
+    const changed = this.db.transaction(() => {
+      const result = this.db.conn.execute(
+        "UPDATE war_items SET status = ?, reviewer_id = ?, decided_at = ?, ceasefire_until = ? " +
+        "WHERE id = ? AND guild_id = ? AND status = 'pending'",
+        [approve ? "active" : "denied", interaction.user.id, decidedAt, until, item_id, gid],
+      );
+      if (result.rowcount === 0) return false;
+      if (until !== null) {
+        const timerId = this.bot.scheduler.schedule(gid, NAMESPACE, CEASEFIRE_KIND, { at: until, payload: { item_id, a, b } });
+        this.db.execute("UPDATE war_items SET timer_id = ? WHERE id = ? AND guild_id = ?", [timerId, item_id, gid]);
+      }
+      return true;
+    });
+    if (!changed) {
       throw new WarError(await this.t(gid, "already_decided"));
     }
     if (!hasValue(approve)) {
@@ -516,25 +514,10 @@ export class War extends commands.GroupCog {
       );
       return;
     }
-    await this._activate(interaction, row);
-  }
-  /** Approved. Announce by visibility, start the ceasefire timer for wars, publish events. */
-  async _activate(interaction, row) {
-    const gid = row["guild_id"];
-    const guild = interaction.guild;
-    const cfg = await this.settings(gid);
-    const a_mention = `<@${asText(row["party_a"])}>`;
-    const b_mention = `<@${asText(row["party_b"])}>`;
-    await this._close_review(
-      guild,
-      row,
-      `Approved by ${asText(interaction.user.mention)}`,
-    );
-    if (row["kind"] === "war") {
-      await this._activate_war(guild, row, cfg, a_mention, b_mention);
-    } else {
-      await this._activate_treaty(guild, row, cfg, a_mention, b_mention);
-    }
+    if (row.kind === "war") await this._activate_war(interaction.guild, row, cfg, a, b);
+    else await this._activate_treaty(interaction.guild, row, cfg, a, b);
+    await this._close_review(interaction.guild, row, `Approved by ${interaction.user.mention}`);
+    await notice(interaction, row.kind === "war" ? `War #${item_id} approved.` : `Treaty #${item_id} approved and recorded.`);
   }
   async _activate_war(guild, row, cfg, a, b) {
     const gid = row["guild_id"];
@@ -549,17 +532,9 @@ export class War extends commands.GroupCog {
       }),
       { title: "War declared" },
     );
-    const hours = cfg["ceasefire_hours"] || 24;
-    const until = unixTime() + repeatOrMultiply(hours, 3600);
-    const timer_id = await this.bot.scheduler.schedule(
-      gid,
-      NAMESPACE,
-      CEASEFIRE_KIND,
-      { at: until, channel_id: posted, payload: { item_id: row["id"], a, b } },
-    );
     this.db.execute(
-      "UPDATE war_items SET status = 'active', ceasefire_until = ?, timer_id = ?, post_channel_id = ? WHERE id = ?",
-      [until, timer_id, posted, row["id"]],
+      "UPDATE war_items SET post_channel_id = ? WHERE id = ? AND guild_id = ?",
+      [posted, row.id, gid],
     );
     await this.bot.events.publish("war_declared", gid, {
       war_id: row["id"],
@@ -594,8 +569,8 @@ export class War extends commands.GroupCog {
       );
     }
     this.db.execute(
-      "UPDATE war_items SET status = 'active', post_channel_id = ? WHERE id = ?",
-      [posted, row["id"]],
+      "UPDATE war_items SET post_channel_id = ? WHERE id = ? AND guild_id = ?",
+      [posted, row.id, gid],
     );
     await this.bot.events.publish("treaty_signed", gid, {
       treaty_id: row["id"],
@@ -613,10 +588,6 @@ export class War extends commands.GroupCog {
     ) {
       return null;
     }
-    const channel = guild.get_channel(cfg["public_channel_id"]);
-    if (!hasValue(isInstance(channel, discord.abc.Messageable))) {
-      return null;
-    }
     const view = new ui.LayoutView({ timeout: null });
     view.add_item(
       theme.container(
@@ -626,16 +597,14 @@ export class War extends commands.GroupCog {
       ),
     );
     try {
+      const channel = guild.get_channel(cfg.public_channel_id) ?? await this.bot.fetch_channel(cfg.public_channel_id);
+      if (!channel?.send) return null;
       await channel.send({ view });
+      return channel.id;
     } catch (error) {
-      if (isInstance(error, discord.HTTPException)) {
-        log.warning("Could not post %r to the public channel", title);
-        return null;
-      } else {
-        throw error;
-      }
+      log.warning("Could not post %s to the public channel: %s", title, error.message);
+      return null;
     }
-    return channel.id;
   }
   /** Scheduler callback: the ceasefire expired. Announce it if the war is still active. */
   async on_ceasefire_timer(timer) {
@@ -667,6 +636,7 @@ export class War extends commands.GroupCog {
   }
   async declare(interaction, defender, reason, visibility = "public") {
     const run = async () => {
+      visibility = visibility?.value ?? visibility;
       if (visibility.trim().toLowerCase() === "secret") {
         throw new WarError(
           await this.t(interaction.guild_id || 0, "bad_visibility"),
@@ -684,16 +654,18 @@ export class War extends commands.GroupCog {
     await guarded(interaction, run);
   }
   async propose(interaction, other, kind, terms, visibility = "public") {
-    await guarded(interaction, () =>
-      this.submit(
+    await guarded(interaction, async () => {
+      const treatyKind = kind?.value ?? kind;
+      if (!TREATY_KINDS.includes(treatyKind)) throw new WarError(await this.t(interaction.guild_id, "bad_type"));
+      await this.submit(
         interaction,
-        kind.value,
+        treatyKind,
         interaction.user,
         other,
         visibility,
         terms,
-      ),
-    );
+      );
+    });
   }
   async _list(interaction, kind) {
     let sql;
@@ -704,13 +676,13 @@ export class War extends commands.GroupCog {
     if (hasValue(kind)) {
       sql += " AND kind = ?";
       params.push(kind);
-    }
+    } else sql += " AND kind <> 'war'";
     const rows = await (async () => {
       const _results5 = [];
       for (const r of iterable(
         this.db.fetchall(sql + " ORDER BY id DESC LIMIT 25", params),
       )) {
-        if (!hasValue(this.can_see(r, interaction.user))) continue;
+        if (!(await this.can_see(r, interaction.user))) continue;
         _results5.push(r);
       }
       return _results5;
@@ -736,11 +708,41 @@ export class War extends commands.GroupCog {
   async treaties(interaction) {
     await guarded(interaction, () => this._list(interaction, null));
   }
+  async review(interaction) {
+    await guarded(interaction, async () => {
+      const gid = interaction.guild_id;
+      if (!(await is_staff(this.db, interaction.user))) throw new WarError(await this.t(gid, "not_staff"));
+      const pending = this.db.fetchall(
+        "SELECT id, kind, visibility, summary FROM war_items WHERE guild_id = ? AND status = 'pending' ORDER BY id LIMIT 25",
+        [gid],
+      );
+      if (!pending.length) return await notice(interaction, "No diplomacy requests are awaiting review.");
+      const select = new ui.Select({
+        placeholder: "Choose a diplomacy request", min_values: 1, max_values: 1,
+        options: pending.map(({ id, kind, visibility, summary }) => ({
+          value: String(id), label: `${kind[0].toUpperCase()}${kind.slice(1)} #${id} · ${visibility}`,
+          description: summary.replace(/\s+/g, " ").trim().slice(0, 100) || "View request",
+        })),
+      });
+      const view = new ui.LayoutView({ timeout: 600 });
+      view.interaction_check = (click) => click.guild_id === gid && click.user.id === interaction.user.id;
+      select.callback = (click, [value]) => guarded(click, async () => {
+        if (!(await is_staff(this.db, click.user))) throw new WarError(await this.t(gid, "not_staff"));
+        const request = pending.find(({ id }) => String(id) === value);
+        if (!request) throw new WarError(await this.t(gid, "not_found"));
+        const item = await this.item(gid, request.id);
+        if (item.status !== "pending") throw new WarError(await this.t(gid, "already_decided"));
+        await click.response.send_message({ view: await this._review_view(item), ephemeral: true });
+      });
+      view.add_item(theme.container(theme.text("## Diplomacy review"), theme.text("Select a request to review its terms."), ui_row(select)));
+      await interaction.response.send_message({ view, ephemeral: true });
+    });
+  }
   async status(interaction, item_id) {
     const run = async () => {
       const gid = interaction.guild_id || 0;
       const row = await this.item(gid, item_id);
-      if (!hasValue(this.can_see(row, interaction.user))) {
+      if (!(await this.can_see(row, interaction.user))) {
         throw new WarError(await this.t(gid, "not_party"));
       }
       await notice(

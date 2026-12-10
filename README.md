@@ -25,11 +25,9 @@ A Node.js 24+ Discord bot built with discord.js 14. It includes registration, ru
 | Command | Categories | Examples |
 |---|---|---|
 | `/rp` | **My Realm** shows your nation, registration, points, and open trades | Use a shortcut or press a player category button |
-| `/admin` | **Needs Review** shows pending applications and trades awaiting staff confirmation | Open either queue or press a staff category button |
+| `/admin` | **Needs Review** shows pending applications, trades and diplomacy requests | Open a queue or press a staff category button |
 
-The menus share 112 actions with the direct slash commands under `/points`, `/profile`, `/progress`, `/recap`, `/register`, `/rules`, `/trade`, `/war`, `/tcr`, and `/panel`. For example, `/points me` shows your points privately and `/register pending` opens the staff review queue.
-
-The menus share 112 actions with the direct slash commands under `/points`, `/profile`, `/progress`, `/recap`, `/register`, `/rules`, `/trade`, `/war`, `/tcr`, and `/panel`. For example, `/points me` shows your points privately and `/register pending` opens the staff review queue.
+The menus share actions with the direct slash commands under `/points`, `/profile`, `/progress`, `/recap`, `/register`, `/rules`, `/session`, `/clock`, `/trade`, `/war`, `/tcr`, and `/panel`. For example, `/points me` shows your points privately and `/register pending` opens the staff review queue.
 
 Open **Server Settings → Neutral role** in `/admin` to select the server's Neutral Admin role. Discord server admins and Neutral Admins can run staff commands. Some settings require Discord server administrator or Manage Server permissions. See [the feature specification](SPEC.md) and [the live test checklist](TEST_CHECKLIST.md).
 
@@ -38,6 +36,29 @@ Grind (`269168478278254592`), Ghost (`832827672287641630`), and MG (`11033790628
 When updating an existing installation, restart the bot with the same Discord application to register the menus and slash command groups. If an older version set `COMMAND_GUILD_ID`, keep that setting during the upgrade so the bot can remove duplicate server commands.
 
 Run `npm run sync:commands` to refresh the Discord command list without restarting the bot. The script uses the same Discord application and registration scope settings as startup. Keep the bot running with `npm start` to respond to commands.
+
+## Create an RP
+
+1. Open `/admin` and press **Create new RP**. Choose a name, a panel key and a text channel. Complete the scenario, rules, mechanics, diplomacy and trade forms, then press **Publish RP panel**.
+2. Use **Admin → Panels** to change the panel’s pages, buttons, styles and visibility. Use **Refresh** to update posted copies. To change who gets tagged in private discussions, edit the member tags on the `neutral-admins` page.
+3. Use **Admin → RP Setup** to add, edit and remove dated timeline events and to upload, reorder or remove map snapshots for that panel. Timeline and map IDs appear in their player views. Maps accept up to 12 PNG, JPEG or WebP snapshots of up to 5 MB each. **Play map progression** generates an MP4 from two or more snapshots in order. Install FFmpeg with `libx264` on the bot host and put it on `PATH` or set `FFMPEG_PATH` to its executable.
+4. Players can use **War procedures** to open private discussions for escalation, declarations, de-escalation and peace treaties. The bot invites the selected participants and tags the listed Neutral Admins inside the thread. Give the bot **Create Private Threads** and **Send Messages in Threads** in the panel’s channel. Invitees also need **View Channel** and **Send Messages in Threads** there. Staff record declarations and agreements using the existing `/war` commands.
+
+Each panel has its own timeline and map snapshots. **Players and teams** shows approved registrations for the server, and **Offer a trade** uses the server’s existing trade workflow.
+
+## Run the RP clock
+
+1. Open **Admin → RP Clock → Setup**. Pick the RP panel key, the speed multiplier and how many real minutes an in-game day takes at 1×. For example, with 60 minutes at 1×, a day takes 15 minutes at 4×. The default is 24 hours at 1×.
+2. Use **Set phase** to set a starting day, title and details. A phase continues until the next phase starts. **Phase world** assigns its season, peace or war period, and trade rules. These labels describe the RP rules in effect. For a surprise phase, use **Phase teaser** to add an optional public hint that appears until its starting day.
+3. Use **Start** to start at day one or resume a paused clock. Starting posts the tracker beside the RP panel if it has already been published. Use **Post** to choose a different channel or publish a tracker separately. The tracker updates at each day change, including after a restart.
+
+The public tracker shows the current day and phase, registered players and teams, and the next phase. **Full timeline** opens a private view of the schedule and revealed details. **Live map** opens the latest snapshot in the panel’s map sequence. Upload new snapshots under **RP Setup** to update it.
+
+## Handle offers and treaties
+
+- Players open **My trades** in `/rp` or from the RP panel’s **Trades** page. Pick an offer from the dropdown to accept, decline or cancel it. Several open offers can go to the same player. If there is no working trade channel, players can still open offers from **My trades**.
+- Staff open **Admin → Trades → Review** to select a large trade and confirm or reject it. The recipient accepts the offer first.
+- Staff open **Admin → Diplomacy → Propose** to submit a treaty and **Review** to select and decide it. The review queue works without a configured review channel. Use a staff-only review channel for review notifications and a public channel for announcements.
 
 ## Switching from the Python bot
 

@@ -119,7 +119,7 @@ export class TextModal extends ui.Modal {
 /** Approve / Deny on a review message. Persistent: the item id is in the custom_id. */
 export class ReviewButton extends ui.DynamicItem {
   static template = new RegExp("^tcr:war:(?<k>[wt][ad]):(?<id>[0-9]+)$");
-  constructor(k, item_id, label = "", emoji = null) {
+  constructor(k, item_id, { label = "", emoji = null } = {}) {
     const style =
       k[1] === "a" ? discord.ButtonStyle.success : discord.ButtonStyle.danger;
     super(
