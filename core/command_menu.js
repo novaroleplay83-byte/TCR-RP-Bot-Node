@@ -29,6 +29,13 @@ const CATEGORY_ACCENTS = {
   rules: SILVER,
   war: CRIMSON,
 };
+
+function buttonRows(buttons) {
+  const rows = [];
+  for (let index = 0; index < buttons.length; index += BUTTONS_PER_ROW)
+    rows.push(new ui.ActionRow(...buttons.slice(index, index + BUTTONS_PER_ROW)));
+  return rows;
+}
 const CATEGORY_DETAILS = {
   panels: { title: "Panels", emoji: "📋", summary: "Create and publish panels. Manage their pages and buttons, or import and export panel layouts." },
   server: { title: "Server Settings", emoji: "⚙️", summary: "View the bot's server settings and choose the Neutral Admin role." },
@@ -265,54 +272,34 @@ class CommandMenu {
     const view = new ui.LayoutView();
     const controlId = `tcr:${this.mode}:${this.guildId}:${this.userId}`;
     const keys = ["home", ...this.categories.keys()];
-    const index = keys.indexOf(category);
-    const navigate = (label, icon, target, disabled = false) => {
+    const categoryButtons = keys.map((key) => {
+      const details = key === "home"
+        ? { title: admin ? "Needs Review" : "My Realm", emoji: admin ? "📬" : "🧭" }
+        : CATEGORY_DETAILS[key];
       const button = new ui.Button({
-        label,
-        emoji: icon,
-        custom_id: `${controlId}:${target}:nav_${label.toLowerCase()}`,
+        label: details?.title ?? labelFor(key),
+        emoji: details?.emoji,
+        custom_id: `${controlId}:${key}:nav_category`,
+        style: key === category ? ButtonStyle.Primary : ButtonStyle.Secondary,
       });
-      button.builder.setDisabled(disabled);
+      button.builder.setDisabled(key === category);
       return button;
-    };
+    });
+    if (isHome) {
+      categoryButtons.push(new ui.Button({
+        label: "Refresh",
+        emoji: "🔄",
+        custom_id: `${controlId}:home:nav_refresh`,
+      }));
+    }
     view.add_item(container(
       banner(bannerUrl, "A golden celestial compass over violet mountains and clouds"),
       new ui.TextDisplay(
         `-# ${REALM_NAME}\n## ${emoji ? `${emoji} ` : ""}${heading}\n${description ?? ""}`,
       ),
-      new ui.ActionRow(
-        navigate("Previous", "◀️", keys[index - 1] ?? category, index === 0),
-        navigate("Home", "🏠", "home", isHome),
-        navigate("Next", "▶️", keys[index + 1] ?? category, index === keys.length - 1),
-        ...(isHome ? [navigate("Refresh", "🔄", "home")] : []),
-      ),
+      ...buttonRows(categoryButtons),
       { accent },
     ));
-    const categories = new ui.Select({
-      custom_id: controlId,
-      placeholder: "Jump to a category",
-      min_values: 1,
-      max_values: 1,
-      options: keys.map((key) => {
-        if (key === "home") {
-          return {
-            label: admin ? "Needs Review" : "My Realm",
-            value: key,
-            default: isHome,
-            emoji: { name: admin ? "📬" : "🧭" },
-          };
-        }
-        const details = CATEGORY_DETAILS[key];
-        return {
-          label: details?.title ?? labelFor(key),
-          value: key,
-          default: key === category,
-          description: (this.mode === "admin" ? details?.summary : PLAYER_SUMMARIES[key])?.slice(0, 100),
-          ...(details?.emoji ? { emoji: { name: details.emoji } } : {}),
-        };
-      }),
-    });
-    view.add_item(new ui.ActionRow(categories));
     const actions = dashboard?.shortcuts ?? this.categories.get(category).commands.map(({ name }) => ({
       category,
       name,
@@ -325,9 +312,7 @@ class CommandMenu {
         ...actionButton(action.name),
       }),
     );
-    for (let index = 0; index < buttons.length; index += BUTTONS_PER_ROW) {
-      view.add_item(new ui.ActionRow(...buttons.slice(index, index + BUTTONS_PER_ROW)));
-    }
+    for (const row of buttonRows(buttons)) view.add_item(row);
     const file = existingBanner ? undefined : new discord.File(BANNER_PATH, BANNER_FILENAME);
     return { view, file };
   }

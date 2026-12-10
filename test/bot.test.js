@@ -80,26 +80,47 @@ function readText(components) {
 }
 
 function commandOptions(bot, category, command, options = []) {
+  const subcommand = { type: ApplicationCommandOptionType.Subcommand, name: command, options };
+  if (!category) return new CommandInteractionOptionResolver(bot, [subcommand]);
   return new CommandInteractionOptionResolver(bot, [
     {
       type: ApplicationCommandOptionType.SubcommandGroup,
       name: category,
-      options: [
-        {
-          type: ApplicationCommandOptionType.Subcommand,
-          name: command,
-          options,
-        },
-      ],
+      options: [subcommand],
     },
   ]);
 }
 
-test("startup publishes only the two menu commands and keeps persistent controls", async (t) => {
+test("startup publishes the menu commands and every grouped slash command", async (t) => {
   const bot = await withBot(t);
   const roots = bot.commandDefinitions();
-  assert.deepEqual(roots.map(({ name }) => name), ["rp", "admin"]);
-  for (const root of roots) assert.equal(root.options, undefined);
+  const expected = {
+    tcr: "neutral_role settings",
+    panel: "create list settings delete post refresh preview page_add page_edit page_set page_delete button_add button_edit button_set button_delete buttons export import",
+    points: "board me award win log post settings text texts",
+    profile: "view bio visibility diary_add diary facts fact_set fact_remove setup text texts",
+    progress: "view timeline board track_add track_edit track_delete track_list add set event post text texts",
+    recap: "maps map level map_add map_edit map_image map_publish map_delete event_start event_stop event_status levels levels_set text texts",
+    register: "apply status cancel pending approve deny reset setup nations nation_add nation_edit nation_remove nations_upload text texts",
+    rules: "list show page_add page_edit page_delete page_move page_visible intro post text texts",
+    trade: "offer mine cancel review confirm reject setup text texts",
+    war: "declare propose wars treaties status setup end text texts",
+  };
+  assert.deepEqual(roots.map(({ name }) => name), ["rp", "admin", ...Object.keys(expected)]);
+  for (const root of roots.slice(0, 2)) assert.equal(root.options, undefined);
+  for (const { name, options } of roots.slice(2)) {
+    assert.deepEqual(options.map((command) => command.name), expected[name].split(" "));
+    assert.ok(options.every(({ type }) => type === ApplicationCommandOptionType.Subcommand));
+  }
+  const panel = roots.find(({ name }) => name === "panel");
+  const pageEdit = panel.options.find(({ name }) => name === "page_edit");
+  assert.deepEqual(
+    pageEdit.options.map(({ type, required, autocomplete }) => [type, required, autocomplete]),
+    [
+      [ApplicationCommandOptionType.String, true, true],
+      [ApplicationCommandOptionType.String, true, true],
+    ],
+  );
   for (const id of [
     "tcr:pb:7",
     "tcr:registration:a:3",
@@ -125,6 +146,7 @@ test("command sync registers one scope and deletes legacy server duplicates", as
     { id: "3", name: "admin", type: ApplicationCommandType.ChatInput },
     { id: "4", name: "rp", type: ApplicationCommandType.User },
     { id: "5", name: "other", type: ApplicationCommandType.ChatInput },
+    { id: "6", name: "register", type: ApplicationCommandType.ChatInput },
   ]);
   const remove = t.mock.method(bot.rest, "delete", async () => undefined);
 
@@ -132,7 +154,7 @@ test("command sync registers one scope and deletes legacy server duplicates", as
   assert.equal(publish.mock.callCount(), 1);
   const [globalRoute, { body: globalCommands }] = publish.mock.calls[0].arguments;
   assert.equal(globalRoute, Routes.applicationCommands(applicationId));
-  assert.deepEqual(globalCommands.map(({ name }) => name), ["rp", "admin"]);
+  assert.deepEqual(globalCommands, bot.commandDefinitions());
   for (const command of globalCommands) {
     assert.deepEqual(command.contexts, [InteractionContextType.Guild]);
     assert.deepEqual(command.integration_types, [ApplicationIntegrationType.GuildInstall]);
@@ -142,7 +164,7 @@ test("command sync registers one scope and deletes legacy server duplicates", as
   ]);
   assert.deepEqual(
     remove.mock.calls.map(({ arguments: [route] }) => route),
-    ["1", "2", "3"].map((id) => Routes.applicationGuildCommand(applicationId, legacyGuildId, id)),
+    ["1", "2", "3", "6"].map((id) => Routes.applicationGuildCommand(applicationId, legacyGuildId, id)),
   );
 
   publish.mock.resetCalls();
@@ -526,8 +548,8 @@ test("slash dispatch opens a modal and sends its submission to the right feature
   await bot.handleInteraction({
     ...base,
     isChatInputCommand: () => true,
-    commandName: "rp",
-    options: commandOptions(bot, "profile", "bio"),
+    commandName: "profile",
+    options: commandOptions(bot, null, "bio"),
     showModal: (body) => {
       modal = body;
     },
@@ -557,7 +579,7 @@ test("slash dispatch opens a modal and sends its submission to the right feature
   assert.ok(replies[0].flags & MessageFlags.Ephemeral);
 });
 
-test("staff command categories preserve permissions and nested autocomplete", async (t) => {
+test("grouped slash commands enforce permissions and offer authorized autocomplete", async (t) => {
   const bot = await withBot(t);
   await bot.panels.store.create_panel(GUILD_ID, "guide", "Guide");
   await bot.panels.store.add_page(GUILD_ID, "guide", "overview");
@@ -586,14 +608,14 @@ test("staff command categories preserve permissions and nested autocomplete", as
     guild: rawGuild,
     guildId: rawGuild.id,
     user,
-    commandName: "adminpanel",
+    commandName: "panel",
     isChatInputCommand: () => true,
     isAutocomplete: () => false,
     reply: (payload) => replies.push(payload),
   };
   await bot.handleInteraction({
     ...base,
-    options: commandOptions(bot, "panels", "list"),
+    options: commandOptions(bot, null, "list"),
   });
   assert.match(replies.at(-1).content, /admins and Neutral Admins only/);
   assert.ok(replies.at(-1).flags & MessageFlags.Ephemeral);
@@ -601,7 +623,16 @@ test("staff command categories preserve permissions and nested autocomplete", as
   await bot.handleInteraction({
     ...base,
     member: neutral,
-    options: commandOptions(bot, "server", "settings"),
+    commandName: "tcr",
+    options: commandOptions(bot, null, "settings"),
+  });
+  assert.match(replies.at(-1).content, /server admins only/);
+
+  await bot.handleInteraction({
+    ...base,
+    member: neutral,
+    commandName: "points",
+    options: commandOptions(bot, null, "settings"),
   });
   assert.match(replies.at(-1).content, /server admins only/);
 
@@ -609,7 +640,7 @@ test("staff command categories preserve permissions and nested autocomplete", as
     ...base,
     isChatInputCommand: () => false,
     isAutocomplete: () => true,
-    options: commandOptions(bot, "panels", "page_edit", [
+    options: commandOptions(bot, null, "page_edit", [
       {
         type: ApplicationCommandOptionType.String,
         name: "panel",
@@ -631,6 +662,13 @@ test("staff command categories preserve permissions and nested autocomplete", as
     replies.at(-1).map(({ value }) => value),
     ["overview"],
   );
+  await bot.handleInteraction({
+    ...autocomplete,
+    commandName: "adminpanel",
+    member: neutral,
+    options: commandOptions(bot, "panels", "page_edit", autocomplete.options.data[0].options),
+  });
+  assert.deepEqual(replies.at(-1).map(({ value }) => value), ["overview"]);
 });
 
 test("/admin lists all staff actions for the bot admin and runs actions through the menu", async (t) => {
@@ -682,10 +720,19 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
       fields,
     });
   const controls = (row = 1) => reply.components[row].components;
-  const actionRows = () => reply.components.slice(2).map(({ components }) => components);
+  const actionRows = () => reply.components.slice(1).map(({ components }) => components);
   const headerPart = (type) => reply.components[0].components.find((component) => component.type === type);
   const menuTitle = () => headerPart(ComponentType.TextDisplay).content;
-  const navButton = (label) => headerPart(ComponentType.ActionRow).components.find((part) => part.label === label);
+  const navigation = () => reply.components[0].components
+    .filter(({ type }) => type === ComponentType.ActionRow)
+    .flatMap(({ components }) => components);
+  const navButton = (label) => navigation().find((part) => part.label === label);
+  const categoryButton = (key) => navigation().find(({ custom_id }) => custom_id.endsWith(`:${key}:nav_category`));
+  const categoryKeys = () => navigation()
+    .filter(({ custom_id }) => custom_id.endsWith(":nav_category"))
+    .map(({ custom_id }) => custom_id.split(":").at(-2));
+  const countComponents = (parts) =>
+    parts.reduce((count, part) => count + 1 + countComponents(part.components ?? []), 0);
 
   await bot.handleInteraction({ ...open, member: undefined });
   assert.match(reply.content, /admins and Neutral Admins only/);
@@ -697,7 +744,8 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   assert.deepEqual(actionRows().flat().map(({ label }) => label), ["Applications (0)", "Trades (0)"]);
   assert.equal(headerPart(ComponentType.MediaGallery).items[0].media.url, "attachment://menu-banner.jpg");
   assert.equal(reply.files[0].name, "menu-banner.jpg");
-  assert.equal(controls()[0].options.find(({ default: selected }) => selected).value, "home");
+  assert.equal(categoryButton("home").style, ButtonStyle.Primary);
+  assert.equal(categoryButton("home").disabled, true);
 
   bot.db.execute(
     "INSERT INTO registration_requests (guild_id, user_id, created_at) VALUES (?, ?, 0)",
@@ -716,24 +764,23 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   const [applications, trades] = actionRows().flat();
   assert.equal(applications.label, "Applications (1)");
   assert.equal(trades.label, "Trades (1)");
-  const dashboardDropdown = controls()[0];
+  const panelsButton = categoryButton("panels");
   await click(applications);
   assert.match(readText(reply.components), /#1/);
   await click(trades);
   assert.match(readText(reply.components), /Ore/);
-  await click(dashboardDropdown, "panels");
+  await click(panelsButton);
   assert.deepEqual(actionRows().map(({ length }) => length), [5, 5, 5, 3]);
   assert.equal(actionRows()[0][0].style, ButtonStyle.Success);
-  const categoryKeys = controls()[0].options.map(({ value }) => value);
+  assert.ok(countComponents(reply.components) <= 40);
   const groups = [...bot.slashCommands.entries()].map(([name, { slashCommands }]) => ({
     name,
     options: slashCommands.filter(({ permission }) => permission),
   }));
-  assert.deepEqual(categoryKeys, ["home", ...groups.map(({ name }) => name)]);
-  const dropdown = controls()[0];
+  assert.deepEqual(categoryKeys(), ["home", ...groups.map(({ name }) => name)]);
   bot.components.stop();
   const bannerUrl = "https://cdn.discordapp.com/attachments/1/2/menu-banner.jpg";
-  await click(navButton("Next"), undefined, {
+  await click(categoryButton("points"), undefined, {
     message: {
       id: String(NEUTRAL_ROLE),
       attachments: [{ name: "menu-banner.jpg", url: bannerUrl }],
@@ -742,14 +789,14 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   assert.match(menuTitle(), /Admin Panel · Points/);
   assert.equal(headerPart(ComponentType.MediaGallery).items[0].media.url, bannerUrl);
   assert.equal(reply.files, undefined);
-  assert.equal(controls()[0].options.find(({ default: selected }) => selected).value, "points");
-  await click(navButton("Home"));
+  assert.equal(categoryButton("points").style, ButtonStyle.Primary);
+  await click(categoryButton("home"));
   assert.match(menuTitle(), /Needs Review/);
-  await click(dropdown, "points");
+  await click(categoryButton("points"));
   assert.match(menuTitle(), /Admin Panel · Points/);
   let actionCount = 0;
   for (const group of groups) {
-    await click(controls()[0], group.name);
+    await click(categoryButton(group.name));
     const rows = actionRows();
     assert.ok(rows.every(({ length }) => length <= 5));
     const buttons = rows.flat();
@@ -765,7 +812,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   }
   assert.equal(actionCount, 87);
 
-  await click(controls()[0], "server");
+  await click(categoryButton("server"));
   await click(actionRows().flat().find(({ label }) => label === "Neutral role"));
   assert.equal(modal.components[0].component.type, ComponentType.RoleSelect);
   await submit({
@@ -787,7 +834,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   assert.match(reply.content, /no longer active/);
 
   await bot.handleInteraction(open);
-  await click(controls()[0], "rules");
+  await click(categoryButton("rules"));
   await click(actionRows().flat().find(({ label }) => label === "Add page"));
   await submit({ getTextInputValue: () => "overview" });
   await click(controls()[0]);
@@ -825,16 +872,16 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   assert.equal(actionRows()[0][0].label, "Registration status");
   const playerGroups = groups.filter(({ name }) => name !== "server" && name !== "panels");
   assert.deepEqual(
-    controls()[0].options.map(({ value }) => value),
+    categoryKeys(),
     ["home", ...playerGroups.map(({ name }) => name)],
   );
   let playerActionCount = 0;
   for (const { name } of playerGroups) {
-    await click(controls()[0], name, playerInput);
+    await click(categoryButton(name), undefined, playerInput);
     playerActionCount += actionRows().flat().length;
   }
   assert.equal(playerActionCount, 25);
-  await click(controls()[0], "profile", playerInput);
+  await click(categoryButton("profile"), undefined, playerInput);
   await click(actionRows().flat().find(({ label }) => label === "Bio"), undefined, playerInput);
   assert.equal(modal.title, "Your profile bio");
 });

@@ -10,7 +10,9 @@ Use `bot.db.execute`, `fetchone`, `fetchall`, `fetchval`, and `transaction` for 
 
 ## Commands and components
 
-Set `commandGroup` and `slashCommands` on the feature class. The group name becomes a category in the `/rp` or `/admin` menu. Each entry specifies a name, description, method, options, and optional permission. Actions without a permission go in `/rp`. Use `"staff"` for Discord server admins and Neutral Admins, or `"admin"` for bot admins. Either permission sends the action to `/admin`. Review buttons and modals check the permissions needed for their callbacks.
+Set `commandGroup` and `slashCommands` on the feature class. Each action is available as a slash subcommand and through a menu category. Actions without a permission go in `/rp`. Use `"staff"` for bot admins, Discord server admins, and Neutral Admins, or `"admin"` for bot admins and members with Administrator or Manage Server. Both permissions put the action in `/admin` and apply to slash execution and autocomplete. Review buttons and modals check the permissions needed for their callbacks.
+
+Each entry specifies a name, description, method, options, and optional permission. Slash groups normally use the menu category's key. The `registration`, `server`, and `panels` categories publish as `/register`, `/tcr`, and `/panel`.
 
 Persistent messages use `tcr:` custom IDs. A component class with a unique template can register itself through `bot.add_dynamic_items` in `cog_load`. Components that hold temporary form state expire in memory.
 

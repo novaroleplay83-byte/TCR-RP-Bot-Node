@@ -24,14 +24,16 @@ A Node.js 24+ Discord bot built with discord.js 14. It includes registration, ru
 
 | Command | Categories | Examples |
 |---|---|---|
-| `/rp` | **My Realm** shows your nation, registration, points, and open trades | Use the shortcuts or choose any player category |
-| `/admin` | **Needs Review** shows pending applications and trades awaiting staff confirmation | Open either queue or choose any staff category |
+| `/rp` | **My Realm** shows your nation, registration, points, and open trades | Use a shortcut or press a player category button |
+| `/admin` | **Needs Review** shows pending applications and trades awaiting staff confirmation | Open either queue or press a staff category button |
+
+The menus share 112 actions with the direct slash commands under `/points`, `/profile`, `/progress`, `/recap`, `/register`, `/rules`, `/trade`, `/war`, `/tcr`, and `/panel`. For example, `/points me` shows your points privately and `/register pending` opens the staff review queue.
 
 Open **Server Settings → Neutral role** in `/admin` to select the server's Neutral Admin role. Discord server admins and Neutral Admins can run staff commands. Some settings require Discord server administrator or Manage Server permissions. See [the feature specification](SPEC.md) and [the live test checklist](TEST_CHECKLIST.md).
 
 Grind (`269168478278254592`), Ghost (`832827672287641630`), and MG (`1103379062891741205`) have full bot admin access in every server where they are members and the bot is installed. In `/admin`, pick members, roles, channels, and files using Discord's form controls. Enter the exact key for actions that ask for a panel, page, or another saved item.
 
-When updating an existing installation, restart the bot with the same Discord application. Startup replaces the old slash commands with the two menus. If an older version set `COMMAND_GUILD_ID`, keep that setting during the upgrade so the bot can remove the duplicate server commands.
+When updating an existing installation, restart the bot with the same Discord application to register the menus and slash command groups. If an older version set `COMMAND_GUILD_ID`, keep that setting during the upgrade so the bot can remove duplicate server commands.
 
 Run `npm run sync:commands` to refresh the Discord command list without restarting the bot. The script uses the same Discord application and registration scope settings as startup. Keep the bot running with `npm start` to respond to commands.
 
@@ -53,6 +55,25 @@ npm run db:restore -- data/restored.db
 ```
 
 Restore downloads the latest backup into a **new** SQLite file and checks its integrity. To run the bot on that restored data, stop it, set `DATABASE_PATH` to the restored file, and restart. Keep the original database until you have checked the restored data.
+
+## Run on Oracle Cloud
+
+Use a Linux Compute VM with Node.js 24 or newer at `/usr/bin/node`. Install the application at `/opt/tcr-rp-bot` and run `npm ci --omit=dev` there. The VM needs outbound access to Discord and, if enabled, MongoDB Atlas.
+
+Create a dedicated system account and writable data directory. Copy the local `.env` securely to the application directory, make it readable only by `tcrbot`, and set `DATABASE_PATH=data/tcr.db` on the VM. Restore the most recent MongoDB snapshot to that filename using `npm run db:restore -- data/tcr.db`, or transfer a consistent SQLite snapshot. Stop the PC instance at cutover so the same Discord token has one running bot and the migrated data includes the latest changes.
+
+```sh
+sudo useradd --system --user-group --shell /usr/sbin/nologin tcrbot
+sudo install -d -o tcrbot -g tcrbot -m 0700 /opt/tcr-rp-bot/data
+sudo chown tcrbot:tcrbot /opt/tcr-rp-bot/.env
+sudo chmod 0600 /opt/tcr-rp-bot/.env
+sudo install -m 0644 deploy/tcr-rp-bot.service /etc/systemd/system/tcr-rp-bot.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now tcr-rp-bot
+sudo journalctl -u tcr-rp-bot -n 30 --no-pager
+```
+
+Perform the database restore or transfer before enabling the service, and make sure `tcrbot` owns the restored file. Verify the log shows the Discord login and, if configured, a successful MongoDB backup. The service starts at boot and restarts if the bot process exits.
 
 ## Test locally
 
