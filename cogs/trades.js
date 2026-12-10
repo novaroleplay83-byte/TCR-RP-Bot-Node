@@ -36,12 +36,12 @@ import { ui } from "../runtime/discord.js";
  * Trades: player-to-player item trades with both-sides acceptance, expiry and staff oversight.
  *
  * FLOW
- *   1. Proposer runs /rp trade offer <member> (modal: what you give, what you want, note).
+ *   1. Proposer runs /rp → Trades → Offer <member> (modal: what you give, what you want, note).
  *   2. The bot posts the offer in the trade channel with Accept / Decline / Cancel buttons.
  *   3. Only the RECIPIENT can accept or decline. Only the PROPOSER can cancel while it's open.
  *   4. On accept the offer is "accepted" and waits for staff confirmation when the trade is
  *      over the large-trade threshold; otherwise it completes immediately.
- *   5. Staff review large trades with /adminpanel trade review. Completed trades publish trade_completed.
+ *   5. Staff review large trades with /admin → Trades → Review. Completed trades publish trade_completed.
  *   6. An offer that is not accepted within the expiry window is closed by a scheduler timer.
  *
  * COMMANDS (group /trade)
@@ -113,13 +113,13 @@ export const DEFAULT_TEXTS = {
   bad_side: "Write at least one item on each side, one per line.",
   too_long: "Each field is limited to {max} characters.",
   no_channel:
-    "The trade channel isn't set. An admin must run `/adminpanel trade setup`.",
+    "The trade channel isn't set. An admin must run `/admin → Trades → Setup`.",
   submitted: "Your offer was posted.",
   list_none: "Nothing to show.",
   setup_saved: "Trade settings saved.",
   text_saved: "Text `{key}` saved.",
   text_reset: "Text `{key}` reset to its default.",
-  unknown_text: "Unknown key. Use `/adminpanel trade texts` to list keys.",
+  unknown_text: "Unknown key. Use `/admin → Trades → List wording keys` to list keys.",
   large_note: "Large trade: staff confirmation required.",
   completed_public: "{proposer} and {recipient} completed a trade (#{id}).",
 };

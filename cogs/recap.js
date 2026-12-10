@@ -118,7 +118,7 @@ export const DEFAULT_TEXTS = {
   event_started:
     "Event **{name}** is open. Points, wins, registrations, trades and milestones are now counted.",
   event_already_open:
-    "An event is already open. Close it first with `/adminpanel recap event_stop`.",
+    "An event is already open. Close it first with `/admin → Recaps → Stop event`.",
   event_none: "No event is open.",
   event_closed: "Event closed.",
   card_title: "Event recap: {name}",
@@ -131,7 +131,7 @@ export const DEFAULT_TEXTS = {
   card_line_milestones: "Milestones reached: {value}",
   card_footer: "Private wars and surprise milestones are not included.",
   not_admin: "Only server admins can do that.",
-  unknown_text: "Unknown key. Use `/adminpanel recap texts` to list keys.",
+  unknown_text: "Unknown key. Use `/admin → Recaps → List wording keys` to list keys.",
   text_saved: "Text `{key}` saved.",
   text_reset: "Text `{key}` reset to its default.",
   levels_title: "TCR levels",

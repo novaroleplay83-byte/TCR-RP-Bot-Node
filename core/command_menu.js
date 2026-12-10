@@ -1,0 +1,412 @@
+import {
+  ButtonStyle,
+  ChannelSelectMenuBuilder,
+  FileUploadBuilder,
+  LabelBuilder,
+  ModalBuilder,
+  RoleSelectMenuBuilder,
+  StringSelectMenuBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  UserSelectMenuBuilder,
+  escapeMarkdown,
+} from "discord.js";
+import { fileURLToPath } from "node:url";
+import { app_commands, commandOption, discord, ui } from "../runtime/discord.js";
+import { NotAuthorized, is_admin, requireCommandAccess } from "./perms.js";
+import { CRIMSON, EMERALD, GOLD, REALM_NAME, SILVER, banner, container } from "./theme.js";
+
+const MENU_TIMEOUT_SECONDS = 600;
+const BUTTONS_PER_ROW = 5;
+const ADMIN_ACCENT = 0x8b5cf6;
+const BANNER_FILENAME = "menu-banner.jpg";
+const BANNER_PATH = fileURLToPath(new URL(`../assets/${BANNER_FILENAME}`, import.meta.url));
+const CATEGORY_ACCENTS = {
+  points: GOLD,
+  progress: EMERALD,
+  registration: EMERALD,
+  rules: SILVER,
+  war: CRIMSON,
+};
+const CATEGORY_DETAILS = {
+  panels: { title: "Panels", emoji: "📋", summary: "Create and publish panels. Manage their pages and buttons, or import and export panel layouts." },
+  server: { title: "Server Settings", emoji: "⚙️", summary: "View the bot's server settings and choose the Neutral Admin role." },
+  points: { title: "Points", emoji: "🏆", summary: "Award points, record wins, view player logs, and manage the leaderboard." },
+  profile: { title: "Profiles", emoji: "👤", summary: "Manage player profile facts, automatic profile fields, and wording." },
+  progress: { title: "Progress", emoji: "📈", summary: "Manage progress tracks, adjust player progress, and post progress panels." },
+  recap: { title: "Recaps", emoji: "📜", summary: "Manage maps, run recap events, and configure level thresholds." },
+  registration: { title: "Registration", emoji: "📝", summary: "Review applications, manage nations and capacity, and configure registration." },
+  rules: { title: "Rules", emoji: "📖", summary: "Edit rule pages, set their visibility and order, and publish the rules panel." },
+  trade: { title: "Trades", emoji: "🤝", summary: "Review large trades and configure the trade channel, expiry, and review threshold." },
+  war: { title: "Diplomacy", emoji: "⚔️", summary: "Manage declarations, agreements, and ceasefires, and configure diplomacy channels." },
+};
+const PLAYER_SUMMARIES = {
+  points: "View the leaderboard and check your points and wins.",
+  profile: "View profiles, edit your bio and visibility, and write diary entries.",
+  progress: "See your progress and timeline, or browse public tracks.",
+  recap: "Browse published maps and check player levels.",
+  registration: "Apply for a nation, check your application, or cancel a pending request.",
+  rules: "Browse the rules index and read individual sections.",
+  trade: "Offer a trade and check or cancel your open offers.",
+  war: "Browse the wars and treaties you can see.",
+};
+
+function labelFor(name) {
+  const label = name.replaceAll("_", " ");
+  return label[0].toUpperCase() + label.slice(1);
+}
+
+function actionName(name) {
+  if (name === "text") return "Edit wording";
+  if (name === "texts") return "List wording keys";
+  if (name === "track_list") return "List tracks";
+  const parts = name.split("_");
+  const last = parts.at(-1);
+  if (parts.length > 1 && ["add", "edit", "delete", "remove", "set", "move", "publish", "start", "stop", "upload"].includes(last)) {
+    return labelFor([last, ...parts.slice(0, -1)].join("_"));
+  }
+  return labelFor(name);
+}
+
+function actionButton(name) {
+  const words = name.split("_");
+  const has = (...verbs) => verbs.some((verb) => words.includes(verb));
+  if (has("delete", "remove", "reset", "deny", "reject", "end", "stop"))
+    return { style: ButtonStyle.Danger, emoji: "⛔" };
+  if (has("add", "create", "award", "win", "approve", "confirm", "start", "declare", "propose"))
+    return { style: ButtonStyle.Success, emoji: "➕" };
+  if (has("edit", "set", "setup", "refresh", "publish", "post", "move", "text", "intro", "visible"))
+    return { style: ButtonStyle.Primary, emoji: "✏️" };
+  if (has("import", "export", "upload", "image"))
+    return { style: ButtonStyle.Secondary, emoji: "📁" };
+  return { style: ButtonStyle.Secondary, emoji: "📋" };
+}
+
+function actionLabel(option) {
+  const { name, required, type, choices, description, autocomplete } = option;
+  const field = new LabelBuilder().setLabel(labelFor(name).slice(0, 45));
+  if (description || autocomplete) {
+    const hint = autocomplete ? "Enter the exact name or key." : description;
+    field.setDescription(hint.slice(0, 100));
+  }
+  const select = (builder) =>
+    builder
+      .setCustomId(name)
+      .setMinValues(required ? 1 : 0)
+      .setMaxValues(1)
+      .setRequired(Boolean(required));
+
+  if (type === "User")
+    return field.setUserSelectMenuComponent(select(new UserSelectMenuBuilder()));
+  if (type === "Role")
+    return field.setRoleSelectMenuComponent(select(new RoleSelectMenuBuilder()));
+  if (type === "Channel") {
+    const channel = new ChannelSelectMenuBuilder().setChannelTypes(
+      commandOption(option).channel_types,
+    );
+    return field.setChannelSelectMenuComponent(select(channel));
+  }
+  if (type === "Attachment")
+    return field.setFileUploadComponent(select(new FileUploadBuilder()));
+  if (choices || type === "Boolean") {
+    const entries = choices
+      ? choices.map(({ name: label }, index) => ({ label, value: String(index) }))
+      : [{ label: "Yes", value: "true" }, { label: "No", value: "false" }];
+    return field.setStringSelectMenuComponent(select(new StringSelectMenuBuilder()).addOptions(entries));
+  }
+  return field.setTextInputComponent(
+    new TextInputBuilder()
+      .setCustomId(name)
+      .setRequired(Boolean(required))
+      .setStyle(type === "String" && !autocomplete ? TextInputStyle.Paragraph : TextInputStyle.Short),
+  );
+}
+
+function readActionField(fields, option) {
+  const { name, type, required, choices, min_value, max_value } = option;
+  let data;
+  if (type === "User") {
+    const user = fields.getSelectedUsers(name)?.first();
+    if (user) {
+      data = {
+        value: user.id,
+        user,
+        member: fields.getSelectedMembers(name)?.get(user.id),
+      };
+    }
+  } else if (type === "Channel") {
+    const channel = fields.getSelectedChannels(
+      name, false, commandOption(option).channel_types,
+    )?.first();
+    if (channel) data = { channel };
+  } else if (type === "Role") {
+    const role = fields.getSelectedRoles(name)?.first();
+    if (role) data = { role };
+  } else if (type === "Attachment") {
+    const attachment = fields.getUploadedFiles(name)?.first();
+    if (attachment) data = { attachment };
+  } else if (choices || type === "Boolean") {
+    const [selected] = fields.getStringSelectValues(name);
+    if (selected !== undefined) {
+      const value = choices ? choices[Number(selected)]?.value : selected === "true";
+      if (value !== undefined) data = { value };
+    }
+  } else {
+    const input = fields.getTextInputValue(name);
+    const trimmed = input.trim();
+    if (trimmed) {
+      if (type === "Integer" || type === "Number") {
+        const value = Number(trimmed);
+        const valid = type === "Integer"
+          ? /^[-+]?\d+$/.test(trimmed) && Number.isSafeInteger(value)
+          : Number.isFinite(value);
+        if (!valid || value < (min_value ?? -Infinity) || value > (max_value ?? Infinity)) {
+          const range = [
+            min_value === undefined ? "" : `at least ${min_value}`,
+            max_value === undefined ? "" : `at most ${max_value}`,
+          ].filter(Boolean).join(" and ");
+          const kind = type === "Integer" ? "a whole number" : "a number";
+          throw new app_commands.CheckFailure(
+            `Enter ${kind}${range ? ` ${range}` : ""} for **${labelFor(name)}**. Press the action button again to retry.`,
+          );
+        }
+        data = { value };
+      } else {
+        data = { value: option.autocomplete ? trimmed : input };
+      }
+    }
+  }
+  if (!data && required) {
+    throw new app_commands.CheckFailure(
+      `Fill in **${labelFor(name)}**. Press the action button again to retry.`,
+    );
+  }
+  return data;
+}
+
+function actionPreview(command, data) {
+  return (command.options ?? []).flatMap((option) => {
+    const input = data.get(option.name);
+    if (!input) return [];
+    const value = option.choices?.find((choice) => choice.value === input.value)?.name
+      ?? input.user?.username
+      ?? input.role?.name
+      ?? input.channel?.name
+      ?? input.attachment?.name
+      ?? (option.type === "Boolean" ? (input.value ? "Yes" : "No") : input.value);
+    if (value === undefined) return [];
+    const text = String(value).replace(/\s+/g, " ");
+    const preview = text.length > 120 ? `${text.slice(0, 119)}…` : text;
+    return [`**${labelFor(option.name)}** · ${escapeMarkdown(preview)}`];
+  });
+}
+
+class CommandActionModal extends ui.Modal {
+  constructor(command, onSubmit) {
+    super({ title: actionName(command.name) });
+    this.options = command.options;
+    this.on_submit = onSubmit;
+  }
+
+  toJSON() {
+    return new ModalBuilder()
+      .setTitle(this.title.slice(0, 45))
+      .setCustomId(this.id)
+      .addLabelComponents(this.options.map(actionLabel))
+      .toJSON();
+  }
+}
+
+class CommandMenu {
+  constructor(interaction, mode) {
+    this.bot = interaction.client;
+    this.userId = interaction.user.id;
+    this.guildId = interaction.guild_id;
+    this.mode = mode;
+    this.homeCategory = mode === "admin" ? "panels" : "registration";
+    const admin = is_admin(interaction.user);
+    this.categories = new Map(
+      [...this.bot.slashCommands.entries()].flatMap(([key, group]) => {
+        const commands = group.slashCommands.filter(
+          ({ permission }) => mode === "player"
+            ? !permission
+            : permission === "staff" || (admin && permission === "admin"),
+        );
+        return commands.length ? [[key, { group, commands }]] : [];
+      }),
+    );
+  }
+
+  owns(interaction) {
+    return interaction.user.id === this.userId && interaction.guild_id === this.guildId;
+  }
+
+  view(title) {
+    const view = new ui.LayoutView({ timeout: MENU_TIMEOUT_SECONDS });
+    view.interaction_check = (interaction) => this.owns(interaction);
+    if (title) view.add_item(new ui.TextDisplay(title));
+    return view;
+  }
+
+  panelPayload(interaction, category = this.homeCategory) {
+    const { commands } = this.categories.get(category);
+    const { title, emoji, summary } = CATEGORY_DETAILS[category] ?? { title: labelFor(category) };
+    const heading = this.mode === "admin" ? "Admin Panel" : "Player Menu";
+    const description = this.mode === "admin" ? summary : PLAYER_SUMMARIES[category];
+    const accent = CATEGORY_ACCENTS[category] ?? (this.mode === "admin" ? ADMIN_ACCENT : GOLD);
+    const existingBanner = interaction.message?.raw.attachments.find(
+      ({ name }) => name === BANNER_FILENAME,
+    );
+    const bannerUrl = existingBanner?.url ?? `attachment://${BANNER_FILENAME}`;
+    const view = new ui.LayoutView();
+    const controlId = `tcr:${this.mode}:${this.guildId}:${this.userId}`;
+    const keys = [...this.categories.keys()];
+    const index = keys.indexOf(category);
+    const navigate = (label, icon, target, disabled = false) => {
+      const button = new ui.Button({
+        label,
+        emoji: icon,
+        custom_id: `${controlId}:${target}:nav_${label.toLowerCase()}`,
+      });
+      button.builder.setDisabled(disabled);
+      return button;
+    };
+    view.add_item(container(
+      banner(bannerUrl, "A golden celestial compass over violet mountains and clouds"),
+      new ui.TextDisplay(
+        `-# ${REALM_NAME}\n## ${emoji ? `${emoji} ` : ""}${heading} · ${title}\n${description ?? ""}`,
+      ),
+      new ui.ActionRow(
+        navigate("Previous", "◀️", keys[index - 1] ?? category, index === 0),
+        navigate("Home", "🏠", this.homeCategory, category === this.homeCategory),
+        navigate("Next", "▶️", keys[index + 1] ?? category, index === keys.length - 1),
+      ),
+      { accent },
+    ));
+    const categories = new ui.Select({
+      custom_id: controlId,
+      placeholder: "Jump to a category",
+      min_values: 1,
+      max_values: 1,
+      options: [...this.categories.keys()].map((key) => {
+        const details = CATEGORY_DETAILS[key];
+        return {
+          label: details?.title ?? labelFor(key),
+          value: key,
+          default: key === category,
+          description: (this.mode === "admin" ? details?.summary : PLAYER_SUMMARIES[key])?.slice(0, 100),
+          ...(details?.emoji ? { emoji: { name: details.emoji } } : {}),
+        };
+      }),
+    });
+    view.add_item(new ui.ActionRow(categories));
+    const buttons = commands.map((command) =>
+      new ui.Button({
+        custom_id: `${controlId}:${category}:${command.name}`,
+        label: actionName(command.name),
+        ...actionButton(command.name),
+      }),
+    );
+    for (let index = 0; index < buttons.length; index += BUTTONS_PER_ROW) {
+      view.add_item(new ui.ActionRow(...buttons.slice(index, index + BUTTONS_PER_ROW)));
+    }
+    const file = existingBanner ? undefined : new discord.File(BANNER_PATH, BANNER_FILENAME);
+    return { view, file };
+  }
+
+  async openAction(interaction, group, command) {
+    await requireCommandAccess(interaction, command.permission);
+    if (!command.options?.length) {
+      if (this.mode === "player" && command.name !== "cancel") {
+        const guild = this.bot.guilds.cache.get(String(interaction.guild_id));
+        await this.bot.runCommand(interaction, group, command, guild, () => undefined);
+        return;
+      }
+      await this.confirm(interaction, group, command, new Map());
+      return;
+    }
+    await interaction.response.send_modal(new CommandActionModal(command, async (submit, fields) => {
+      if (!this.owns(submit)) return;
+      await requireCommandAccess(submit, command.permission);
+      const data = new Map(
+        command.options.map((option) => [option.name, readActionField(fields, option)]),
+      );
+      await this.confirm(submit, group, command, data);
+    }));
+  }
+
+  async confirm(interaction, group, command, data) {
+    const view = this.view();
+    const dangerous = actionButton(command.name).style === ButtonStyle.Danger;
+    const preview = actionPreview(command, data);
+    view.add_item(container(
+      new ui.TextDisplay([
+        `## ${actionName(command.name)}`,
+        command.description,
+        ...(preview.length ? ["", ...preview] : []),
+      ].join("\n")),
+      { accent: dangerous ? CRIMSON : this.mode === "admin" ? ADMIN_ACCENT : GOLD },
+    ));
+    const run = new ui.Button({
+      label: "Run action",
+      style: dangerous ? ButtonStyle.Danger : ButtonStyle.Primary,
+    });
+    const cancel = new ui.Button({ label: "Cancel" });
+    run.callback = async (click) => {
+      if (view.stopped) {
+        await click.response.send_message("This action is already closed.", { ephemeral: true });
+        return;
+      }
+      view.stop();
+      const guild = this.bot.guilds.cache.get(String(click.guild_id));
+      await this.bot.runCommand(click, group, command, guild, (name) => data.get(name));
+    };
+    cancel.callback = async (click) => {
+      view.stop();
+      await click.response.edit_message({ view: this.view("Action cancelled.") });
+    };
+    view.add_item(new ui.ActionRow(run, cancel));
+    await interaction.response.send_message({ view, ephemeral: true });
+  }
+}
+
+export class CommandMenuControl {
+  static template = /^tcr:(?<mode>admin|player):(?<guild>\d{17,20}):(?<owner>\d{17,20})(?::(?<category>[\w-]+):(?<action>[\w-]+))?$/;
+
+  static from_custom_id(_interaction, _component, target) {
+    return new CommandMenuControl(target);
+  }
+
+  constructor(target) {
+    this.target = target;
+  }
+
+  async callback(interaction, values) {
+    const { mode, guild, owner, category, action } = this.target;
+    if (String(interaction.guild_id) !== guild || String(interaction.user.id) !== owner) {
+      throw new NotAuthorized("Open your own menu to use its controls.");
+    }
+    await requireCommandAccess(interaction, mode === "admin" ? "staff" : undefined);
+    const menu = new CommandMenu(interaction, mode);
+    const navigation = action?.startsWith("nav_");
+    if (!action || navigation) {
+      const selected = navigation ? category : values?.[0];
+      if (!menu.categories.has(selected))
+        throw new NotAuthorized("This category is no longer available to you.");
+      await interaction.response.defer();
+      await interaction.response.edit_message(menu.panelPayload(interaction, selected));
+      return;
+    }
+    const entry = menu.categories.get(category);
+    const command = entry?.commands.find(({ name }) => name === action);
+    if (!command)
+      throw new NotAuthorized("This action is no longer available to you.");
+    await menu.openAction(interaction, entry.group, command);
+  }
+}
+
+export async function openCommandMenu(interaction, mode) {
+  await requireCommandAccess(interaction, mode === "admin" ? "staff" : undefined);
+  const menu = new CommandMenu(interaction, mode);
+  await interaction.response.send_message({ ...menu.panelPayload(interaction), ephemeral: true });
+}

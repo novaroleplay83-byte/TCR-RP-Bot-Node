@@ -105,7 +105,7 @@ export class PageModal extends dui.Modal {
   }
 }
 
-/** Edit the index page shown by `/rp rules list` and the `rules_index` panel provider. */
+/** Edit the index page shown by `/rp → Rules → List` and the `rules_index` panel provider. */
 export class IntroModal extends dui.Modal {
   constructor(cog, labels, row) {
     super({ title: slice(labels["modal_intro"], 0, 45) });

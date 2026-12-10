@@ -91,7 +91,7 @@ export class PageModal extends ui.Modal {
     }
     await interaction.response.send_message(
       _ok(
-        `Page \`${asText(this.panel)}/${asText(this.key)}\` saved. Use \`/adminpanel panels refresh\` to update posted copies.`,
+        `Page \`${asText(this.panel)}/${asText(this.key)}\` saved. Use \`/admin → Panels → Refresh\` to update posted copies.`,
       ),
       { ephemeral: true },
     );
@@ -193,7 +193,7 @@ export class ButtonModal extends ui.Modal {
       }
     }
     await interaction.response.send_message(
-      _ok(msg + " Use `/adminpanel panels refresh` to update posted copies."),
+      _ok(msg + " Use `/admin → Panels → Refresh` to update posted copies."),
       { ephemeral: true },
     );
   }
@@ -474,7 +474,7 @@ export class PanelAdmin extends commands.GroupCog {
     },
     {
       name: "button_edit",
-      description: "Edit a button by id (see /adminpanel panels buttons)",
+      description: "Edit a button by id (see /admin → Panels → Buttons)",
       method: "button_edit",
       permission: "staff",
       options: [{ name: "button_id", type: "Integer", required: true }],
@@ -626,7 +626,7 @@ export class PanelAdmin extends commands.GroupCog {
     }
     await interaction.response.send_message(
       [...iterable(lines)].join("\n") ||
-        "No panels yet. Use `/adminpanel panels create`.",
+        "No panels yet. Use `/admin → Panels → Create`.",
       { ephemeral: true },
     );
   }
@@ -945,7 +945,7 @@ export class PanelAdmin extends commands.GroupCog {
     }
     await interaction.followup.send(
       _ok(
-        `Imported panel \`${asText(key)}\`. Use \`/adminpanel panels refresh\` to update posted copies.`,
+        `Imported panel \`${asText(key)}\`. Use \`/admin → Panels → Refresh\` to update posted copies.`,
       ),
       { ephemeral: true },
     );

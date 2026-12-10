@@ -13,7 +13,7 @@ A Node.js 24+ Discord bot built with discord.js 14. It includes registration, ru
    cp .env.example .env
    ```
 
-4. Set `DISCORD_TOKEN` in `.env`. Set `DEV_GUILD_ID` to a test server ID to register commands there. Leave it empty to register commands globally.
+4. Set `DISCORD_TOKEN` in `.env`. Commands register globally for server installations. In development, `DEV_GUILD_ID` registers commands in the test server instead.
 5. Start the bot.
 
    ```bash
@@ -24,12 +24,16 @@ A Node.js 24+ Discord bot built with discord.js 14. It includes registration, ru
 
 | Command | Categories | Examples |
 |---|---|---|
-| `/rp` | Registration, rules, profiles, points, progress, recaps, trades, diplomacy | `/rp registration apply`, `/rp rules show`, `/rp points board` |
-| `/adminpanel` | Server settings, panels, and staff actions for each feature | `/adminpanel server neutral_role`, `/adminpanel panels create`, `/adminpanel points award` |
+| `/rp` | Private menu for player actions | Open Registration → Apply, Rules → Show, or Points → Board |
+| `/admin` | Private panel for all staff actions available to you | Choose a category from the dropdown, then press an action button |
 
-Use `/adminpanel server neutral_role` to select the server's Neutral Admin role. Discord server admins and Neutral Admins can run staff commands. Some settings require Discord server administrator or Manage Server permissions. See [the feature specification](SPEC.md) and [the live test checklist](TEST_CHECKLIST.md).
+Open **Server Settings → Neutral role** in `/admin` to select the server's Neutral Admin role. Discord server admins and Neutral Admins can run staff commands. Some settings require Discord server administrator or Manage Server permissions. See [the feature specification](SPEC.md) and [the live test checklist](TEST_CHECKLIST.md).
 
-When updating an existing installation, restart the bot with the same Discord application and command registration scope. Startup replaces the old top-level commands in that scope. Global and test server commands register separately.
+Grind (`269168478278254592`), Ghost (`832827672287641630`), and MG (`1103379062891741205`) have full bot admin access in every server where they are members and the bot is installed. In `/admin`, pick members, roles, channels, and files using Discord's form controls. Enter the exact key for actions that ask for a panel, page, or another saved item.
+
+When updating an existing installation, restart the bot with the same Discord application. Startup replaces the old slash commands with the two menus. If an older version set `COMMAND_GUILD_ID`, keep that setting during the upgrade so the bot can remove the duplicate server commands.
+
+Run `npm run sync:commands` to refresh the Discord command list without restarting the bot. The script uses the same Discord application and registration scope settings as startup. Keep the bot running with `npm start` to respond to commands.
 
 ## Switching from the Python bot
 

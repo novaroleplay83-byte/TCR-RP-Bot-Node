@@ -5,16 +5,21 @@ import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { test } from "node:test";
 import {
-  ApplicationCommandManager,
   ApplicationCommandOptionType,
+  ApplicationCommandType,
+  ApplicationIntegrationType,
+  ButtonStyle,
+  ComponentType,
   CommandInteractionOptionResolver,
   GuildMember,
+  InteractionContextType,
   MessageFlags,
   PermissionsBitField,
+  Routes,
 } from "discord.js";
 import { RPBot } from "../bot.js";
 import { export_panel, import_panel } from "../core/panel_engine.js";
-import { is_staff, set_neutral_role_id } from "../core/perms.js";
+import { get_neutral_role_id, is_staff, set_neutral_role_id } from "../core/perms.js";
 import { parse_nation_file } from "../cogs/registration.js";
 import { ApplyView } from "../ui/registration_ui.js";
 
@@ -90,74 +95,11 @@ function commandOptions(bot, category, command, options = []) {
   ]);
 }
 
-test("startup registers two categorized command roots and every persistent component ID", async (t) => {
+test("startup publishes only the two menu commands and keeps persistent controls", async (t) => {
   const bot = await withBot(t);
-  const roots = bot
-    .commandDefinitions()
-    .map((command) => ApplicationCommandManager.transformCommand(command));
-  assert.deepEqual(
-    roots.map((root) => root.name),
-    ["rp", "adminpanel"],
-  );
-  const categories = [
-    "points",
-    "profile",
-    "progress",
-    "recap",
-    "registration",
-    "rules",
-    "trade",
-    "war",
-  ];
-  assert.deepEqual(roots[0].options.map(({ name }) => name).sort(), categories);
-  assert.deepEqual(
-    roots[1].options.map(({ name }) => name).sort(),
-    ["panels", ...categories, "server"].sort(),
-  );
-  const paths = (root) =>
-    root.options.flatMap((group) =>
-      group.options.map(
-        (command) => `/${root.name} ${group.name} ${command.name}`,
-      ),
-    );
-  assert.equal(paths(roots[0]).length, 25);
-  assert.equal(paths(roots[1]).length, 87);
-  const names = roots.flatMap(paths);
-  assert.equal(names.length, 112);
-  assert.equal(new Set(names).size, names.length);
-  for (const name of [
-    "/rp registration apply",
-    "/rp profile bio",
-    "/adminpanel registration approve",
-    "/adminpanel panels page_edit",
-    "/adminpanel server neutral_role",
-  ]) {
-    assert.ok(names.includes(name));
-  }
-  for (const group of roots.flatMap((root) => root.options)) {
-    assert.equal(group.type, ApplicationCommandOptionType.SubcommandGroup);
-    assert.ok(group.options.length > 0);
-    assert.ok(group.description.length <= 100);
-    assert.ok(group.options.length <= 25);
-    for (const command of group.options) {
-      assert.equal(command.type, ApplicationCommandOptionType.Subcommand);
-      assert.ok(command.description.length <= 100);
-      assert.ok(
-        command.options.every(
-          (option) => option.type && option.name.length <= 32,
-        ),
-      );
-      const firstOptional = command.options.findIndex(
-        (option) => !option.required,
-      );
-      if (firstOptional >= 0)
-        assert.ok(
-          command.options
-            .slice(firstOptional)
-            .every((option) => !option.required),
-        );
-    }
-  }
+  const roots = bot.commandDefinitions();
+  assert.deepEqual(roots.map(({ name }) => name), ["rp", "admin"]);
+  for (const root of roots) assert.equal(root.options, undefined);
   for (const id of [
     "tcr:pb:7",
     "tcr:registration:a:3",
@@ -169,6 +111,52 @@ test("startup registers two categorized command roots and every persistent compo
       1,
     );
   }
+});
+
+test("command sync registers one scope and deletes legacy server duplicates", async (t) => {
+  const bot = await withBot(t);
+  const applicationId = String(PLAYER);
+  const legacyGuildId = String(GUILD_ID);
+  const devGuildId = String(NEUTRAL_ROLE);
+  const publish = t.mock.method(bot.rest, "put", async (_route, { body }) => body);
+  const list = t.mock.method(bot.rest, "get", async () => [
+    { id: "1", name: "rp", type: ApplicationCommandType.ChatInput },
+    { id: "2", name: "adminpanel", type: ApplicationCommandType.ChatInput },
+    { id: "3", name: "admin", type: ApplicationCommandType.ChatInput },
+    { id: "4", name: "rp", type: ApplicationCommandType.User },
+    { id: "5", name: "other", type: ApplicationCommandType.ChatInput },
+  ]);
+  const remove = t.mock.method(bot.rest, "delete", async () => undefined);
+
+  await bot.syncCommands(applicationId, legacyGuildId);
+  assert.equal(publish.mock.callCount(), 1);
+  const [globalRoute, { body: globalCommands }] = publish.mock.calls[0].arguments;
+  assert.equal(globalRoute, Routes.applicationCommands(applicationId));
+  assert.deepEqual(globalCommands.map(({ name }) => name), ["rp", "admin"]);
+  for (const command of globalCommands) {
+    assert.deepEqual(command.contexts, [InteractionContextType.Guild]);
+    assert.deepEqual(command.integration_types, [ApplicationIntegrationType.GuildInstall]);
+  }
+  assert.deepEqual(list.mock.calls[0].arguments, [
+    Routes.applicationGuildCommands(applicationId, legacyGuildId),
+  ]);
+  assert.deepEqual(
+    remove.mock.calls.map(({ arguments: [route] }) => route),
+    ["1", "2", "3"].map((id) => Routes.applicationGuildCommand(applicationId, legacyGuildId, id)),
+  );
+
+  publish.mock.resetCalls();
+  list.mock.resetCalls();
+  remove.mock.resetCalls();
+  bot.devGuildId = devGuildId;
+  await bot.syncCommands(applicationId, legacyGuildId);
+  assert.equal(list.mock.callCount(), 0);
+  assert.equal(remove.mock.callCount(), 0);
+  assert.equal(publish.mock.callCount(), 1);
+  assert.deepEqual(publish.mock.calls[0].arguments, [
+    Routes.applicationGuildCommands(applicationId, devGuildId),
+    { body: globalCommands.map(({ contexts, integration_types, ...command }) => command) },
+  ]);
 });
 
 test("events feed profile facts and open recap statistics with precise Discord IDs", async (t) => {
@@ -643,4 +631,165 @@ test("staff command categories preserve permissions and nested autocomplete", as
     replies.at(-1).map(({ value }) => value),
     ["overview"],
   );
+});
+
+test("/admin lists all staff actions for the bot admin and runs actions through the menu", async (t) => {
+  const bot = await withBot(t);
+  const rawGuild = { id: String(GUILD_ID), ownerId: String(PLAYER) };
+  const user = { id: "832827672287641630", username: "Bot admin" };
+  const rawMember = Object.create(GuildMember.prototype, {
+    id: { value: user.id },
+    user: { value: user },
+    guild: { value: rawGuild },
+    permissions: { value: new PermissionsBitField(0n) },
+  });
+  let reply;
+  let modal;
+  const base = {
+    guild: rawGuild,
+    guildId: rawGuild.id,
+    user,
+    member: rawMember,
+    isAutocomplete: () => false,
+    isChatInputCommand: () => false,
+    isModalSubmit: () => false,
+    isMessageComponent: () => false,
+    reply: (payload) => { reply = payload; },
+    update: (payload) => { reply = payload; },
+    deferUpdate() { this.deferred = true; },
+    editReply: (payload) => { reply = payload; },
+    showModal: (payload) => { modal = payload; },
+  };
+  const open = {
+    ...base,
+    isChatInputCommand: () => true,
+    commandName: "admin",
+  };
+  const click = (control, value, overrides = {}) =>
+    bot.handleInteraction({
+      ...base,
+      customId: control.custom_id,
+      isMessageComponent: () => true,
+      isStringSelectMenu: () => value !== undefined,
+      values: [value],
+      ...overrides,
+    });
+  const submit = (fields) =>
+    bot.handleInteraction({
+      ...base,
+      isModalSubmit: () => true,
+      customId: modal.custom_id,
+      fields,
+    });
+  const controls = (row = 1) => reply.components[row].components;
+  const actionRows = () => reply.components.slice(2).map(({ components }) => components);
+  const headerPart = (type) => reply.components[0].components.find((component) => component.type === type);
+  const menuTitle = () => headerPart(ComponentType.TextDisplay).content;
+  const navButton = (label) => headerPart(ComponentType.ActionRow).components.find((part) => part.label === label);
+
+  await bot.handleInteraction({ ...open, member: undefined });
+  assert.match(reply.content, /admins and Neutral Admins only/);
+  await bot.handleInteraction(open);
+  assert.ok(reply.flags & MessageFlags.Ephemeral);
+  assert.equal(reply.components[0].type, ComponentType.Container);
+  assert.match(menuTitle(), /Admin Panel · Panels/);
+  assert.equal(headerPart(ComponentType.MediaGallery).items[0].media.url, "attachment://menu-banner.jpg");
+  assert.equal(reply.files[0].name, "menu-banner.jpg");
+  assert.equal(controls()[0].options.find(({ default: selected }) => selected).value, "panels");
+  assert.deepEqual(actionRows().map(({ length }) => length), [5, 5, 5, 3]);
+  assert.equal(actionRows()[0][0].style, ButtonStyle.Success);
+  const categoryKeys = controls()[0].options.map(({ value }) => value);
+  const groups = [...bot.slashCommands.entries()].map(([name, { slashCommands }]) => ({
+    name,
+    options: slashCommands.filter(({ permission }) => permission),
+  }));
+  assert.deepEqual(categoryKeys, groups.map(({ name }) => name));
+  const dropdown = controls()[0];
+  bot.components.stop();
+  const bannerUrl = "https://cdn.discordapp.com/attachments/1/2/menu-banner.jpg";
+  await click(navButton("Next"), undefined, {
+    message: {
+      id: String(NEUTRAL_ROLE),
+      attachments: [{ name: "menu-banner.jpg", url: bannerUrl }],
+    },
+  });
+  assert.match(menuTitle(), /Admin Panel · Points/);
+  assert.equal(headerPart(ComponentType.MediaGallery).items[0].media.url, bannerUrl);
+  assert.equal(reply.files, undefined);
+  assert.equal(controls()[0].options.find(({ default: selected }) => selected).value, "points");
+  await click(navButton("Home"));
+  assert.match(menuTitle(), /Admin Panel · Panels/);
+  await click(dropdown, "points");
+  assert.match(menuTitle(), /Admin Panel · Points/);
+  let actionCount = 0;
+  for (const group of groups) {
+    await click(controls()[0], group.name);
+    const rows = actionRows();
+    assert.ok(rows.every(({ length }) => length <= 5));
+    const buttons = rows.flat();
+    actionCount += buttons.length;
+    assert.equal(buttons.length, group.options.length);
+    assert.ok(buttons.every(({ type }) => type === ComponentType.Button));
+    for (const [index, command] of group.options.entries()) {
+      if (!command.options?.length) continue;
+      await click(buttons[index]);
+      assert.equal(modal.components.length, command.options.length);
+      assert.ok(modal.components.every(({ type }) => type === ComponentType.Label));
+    }
+  }
+  assert.equal(actionCount, 87);
+
+  await click(controls()[0], "server");
+  await click(actionRows().flat().find(({ label }) => label === "Neutral role"));
+  assert.equal(modal.components[0].component.type, ComponentType.RoleSelect);
+  await submit({
+    getSelectedRoles: () => ({
+      first: () => ({ id: String(NEUTRAL_ROLE), name: "Neutral Admin" }),
+    }),
+  });
+  assert.match(menuTitle(), /Role.*Neutral Admin/);
+  const [run] = controls();
+  await click(run, undefined, {
+    user: { id: String(PLAYER), username: "Player" },
+    member: undefined,
+  });
+  assert.equal(await get_neutral_role_id(bot.db, GUILD_ID), null);
+  await click(run);
+  assert.equal(await get_neutral_role_id(bot.db, GUILD_ID), NEUTRAL_ROLE);
+  assert.match(reply.content, /Neutral Admin role set/);
+  await click(run);
+  assert.match(reply.content, /no longer active/);
+
+  await bot.handleInteraction(open);
+  await click(controls()[0], "rules");
+  await click(actionRows().flat().find(({ label }) => label === "Add page"));
+  await submit({ getTextInputValue: () => "overview" });
+  await click(controls()[0]);
+  assert.match(modal.title, /page/i);
+  assert.equal(modal.components[0].type, ComponentType.ActionRow);
+
+  const player = { id: String(PLAYER), username: "Player" };
+  const playerInput = { user: player, member: undefined };
+  await bot.handleInteraction({
+    ...open,
+    ...playerInput,
+    commandName: "rp",
+    options: { getSubcommand: () => null },
+  });
+  assert.ok(reply.flags & MessageFlags.Ephemeral);
+  assert.match(menuTitle(), /Player Menu · Registration/);
+  const playerGroups = groups.filter(({ name }) => name !== "server" && name !== "panels");
+  assert.deepEqual(
+    controls()[0].options.map(({ value }) => value),
+    playerGroups.map(({ name }) => name),
+  );
+  let playerActionCount = 0;
+  for (const { name } of playerGroups) {
+    await click(controls()[0], name, playerInput);
+    playerActionCount += actionRows().flat().length;
+  }
+  assert.equal(playerActionCount, 25);
+  await click(controls()[0], "profile", playerInput);
+  await click(actionRows().flat().find(({ label }) => label === "Bio"), undefined, playerInput);
+  assert.equal(modal.title, "Your profile bio");
 });

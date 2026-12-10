@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env bot.js",
+    "sync:commands": "node --env-file-if-exists=.env bot.js --sync-commands",
     "test": "node --test"
   },
   "dependencies": {

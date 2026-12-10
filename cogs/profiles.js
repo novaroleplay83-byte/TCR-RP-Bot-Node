@@ -109,7 +109,7 @@ export const DEFAULT_TEXTS = {
   setup_saved: "Profile settings saved.",
   text_saved: "Text `{key}` saved.",
   text_reset: "Text `{key}` reset to its default.",
-  unknown_text: "Unknown key. Use `/adminpanel profile texts` to list keys.",
+  unknown_text: "Unknown key. Use `/admin → Profiles → List wording keys` to list keys.",
   not_admin: "Only server admins can do that.",
   bio_long: "Bios are limited to {max} characters.",
   entry_empty: "A diary entry needs some text.",

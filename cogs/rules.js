@@ -33,7 +33,7 @@ import { ui } from "../runtime/discord.js";
 /**
  * Rules: general rules, game mechanics and fight rules pages, all DB-backed and admin-editable.
  *
- * COMMANDS (categories /rp rules and /adminpanel rules)
+ * COMMANDS (categories Rules in /rp and Rules in /admin)
  *   Players : list            - index of visible pages
  *             show <page>     - show one rules page (private)
  *   Staff   : page_add <key> / page_edit <key> / page_delete <key> / page_move <key> <position>
@@ -94,8 +94,8 @@ export const DEFAULT_TEXTS = {
   posted_msg: "Posted the rules index: {url}",
   text_saved: "Text `{key}` saved.",
   text_reset: "Text `{key}` reset to its default.",
-  unknown_text: "Unknown key. Use `/adminpanel rules texts` to list keys.",
-  footer_hint: "Use the buttons or /rp rules show to read a section.",
+  unknown_text: "Unknown key. Use `/admin → Rules → List wording keys` to list keys.",
+  footer_hint: "Use the buttons or open Rules → Show in /rp and enter the section key.",
   modal_page: "Rules page: {key}",
   modal_intro: "Rules index page",
   modal_text: "Text: {key}",
@@ -423,7 +423,7 @@ export class Rules extends commands.GroupCog {
       const _results4 = [];
       for (const p of iterable(await this.pages(gid))) {
         _results4.push(
-          `**${asText(p["title"])}** - \`/rp rules show ${asText(p["key"])}\``,
+          `**${asText(p["title"])}** · Key \`${asText(p["key"])}\``,
         );
       }
       return _results4;
@@ -442,7 +442,7 @@ export class Rules extends commands.GroupCog {
       image_url: cfg["banner_url"],
     });
   }
-  /** Full Components V2 index used by `/rp rules list` and `/adminpanel rules post`. */
+  /** Full Components V2 index used by `/rp → Rules → List` and `/admin → Rules → Post`. */
   async index_view(guild) {
     const gid = guild.id;
     const cfg = await this.intro(gid);
@@ -466,7 +466,7 @@ export class Rules extends commands.GroupCog {
       const _results5 = [];
       for (const p of iterable(await this.pages(gid))) {
         _results5.push(
-          `**${asText(p["title"])}** - \`/rp rules show ${asText(p["key"])}\``,
+          `**${asText(p["title"])}** · Key \`${asText(p["key"])}\``,
         );
       }
       return _results5;

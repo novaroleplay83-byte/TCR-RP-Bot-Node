@@ -108,7 +108,7 @@ export const DEFAULT_TEXTS = {
   setup_saved: "War settings saved.",
   text_saved: "Text `{key}` saved.",
   text_reset: "Text `{key}` reset to its default.",
-  unknown_text: "Unknown key. Use `/adminpanel war texts` to list keys.",
+  unknown_text: "Unknown key. Use `/admin → Diplomacy → List wording keys` to list keys.",
   deny_title: "Deny request",
   reason_label: "Reason (optional)",
   posted_msg: "Posted: {url}",

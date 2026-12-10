@@ -5,20 +5,26 @@ import { hasValue, isInstance, iterable } from "../runtime/values.js";
 /**
  * Permission checks: Admin and Neutral Admin.
  *
- * * Admin         = Discord Administrator or Manage Server permission.
+ * * Admin         = Bot admin account, Discord Administrator, or Manage Server.
  * * Neutral Admin = a Discord role created and assigned BY HAND by the server
  *                   owner. The bot never creates or assigns it. It is found by the
- *                   role id stored in guild_settings (set with /adminpanel server neutral_role),
+ *                   role id stored in guild_settings (set with /admin → Server Settings → Neutral role),
  *                   falling back to a role literally named "Neutral Admin".
  */
 
 export const NEUTRAL_ADMIN_ROLE_NAME = "neutral admin";
+const BOT_ADMIN_USER_IDS = new Set([
+  "269168478278254592", // Grind
+  "832827672287641630", // Ghost
+  "1103379062891741205", // MG
+]);
 export class NotAuthorized extends app_commands.CheckFailure {}
 
 export function is_admin(member) {
   if (!hasValue(isInstance(member, discord.Member))) {
     return false;
   }
+  if (BOT_ADMIN_USER_IDS.has(String(member.id))) return true;
   const p = member.guild_permissions;
   return hasValue(p.administrator) ? p.administrator : p.manage_guild;
 }
@@ -65,7 +71,7 @@ export async function is_staff(db, member) {
   );
 }
 
-/** app_commands check: Administrator / Manage Server only. */
+/** app_commands check: bot admin, Administrator, or Manage Server. */
 export function admin_only() {
   const predicate = async (interaction) => {
     if (interaction.guild === null || !hasValue(is_admin(interaction.user))) {
@@ -90,4 +96,11 @@ export function staff_only() {
     return true;
   };
   return app_commands.check(predicate);
+}
+
+export async function requireCommandAccess(interaction, permission) {
+  if (!interaction.guild_id)
+    throw new NotAuthorized("Use this command in a server.");
+  if (permission === "admin") await admin_only().predicate(interaction);
+  if (permission === "staff") await staff_only().predicate(interaction);
 }

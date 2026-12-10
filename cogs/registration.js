@@ -41,7 +41,7 @@ import { ui } from "../runtime/discord.js";
 /**
  * Registration: players rank nation choices, staff approve, the bot assigns role + nickname prefix.
  *
- * COMMANDS (categories /rp registration and /adminpanel registration)
+ * COMMANDS (categories Registration in /rp and Registration in /admin)
  *   Players : apply, status, cancel
  *   Staff   : pending, approve <request> [nation], deny <request> [reason], reset <user>,
  *             setup [review_channel] [max_choices] [is_open] [prefix_format],
@@ -68,7 +68,7 @@ import { ui } from "../runtime/discord.js";
  *   registration_settings, registration_texts, registration_nations, registration_requests
  *
  * All user-facing wording lives in registration_texts (seeded with defaults, edited with
- * /adminpanel registration text); nation names, tags, capacities and roles live in registration_nations.
+ * /admin → Registration → Edit wording); nation names, tags, capacities and roles live in registration_nations.
  * Limit: 25 nations per guild (a Discord select menu holds 25 options).
  */
 
@@ -94,7 +94,7 @@ export const DEFAULT_TEXTS = {
     "Your request was submitted. You will get a message once staff decide.",
   closed_msg: "Registration is closed right now.",
   already_pending_msg:
-    "You already have a pending request. Cancel it first with `/rp registration cancel`.",
+    "You already have a pending request. Cancel it first with `/rp → Registration → Cancel`.",
   already_registered_msg:
     "You are already registered with **{nation}**. Ask staff if you need a change.",
   need_first_choice_msg: "Please pick at least your first choice.",
@@ -321,7 +321,7 @@ export class Registration extends commands.GroupCog {
           name: "request",
           type: "Integer",
           required: true,
-          description: "Request number from /adminpanel registration pending",
+          description: "Request number from /admin → Registration → Pending",
         },
         {
           name: "nation",
@@ -1385,7 +1385,7 @@ Nickname format: \`${asText(cfg["prefix_format"])}\``,
     await this.say(
       interaction,
       [...iterable(lines)].join("\n") ||
-        "No nations yet. Use `/adminpanel registration nation_add`.",
+        "No nations yet. Use `/admin → Registration → Add nation`.",
     );
   }
   async nation_add(interaction) {
@@ -1472,7 +1472,7 @@ Nickname format: \`${asText(cfg["prefix_format"])}\``,
     if (!contains(DEFAULT_TEXTS, key)) {
       return await this.say(
         interaction,
-        "Unknown key. Use `/adminpanel registration texts` to list keys.",
+        "Unknown key. Use `/admin → Registration → List wording keys` to list keys.",
         { error: true },
       );
     }

@@ -25,7 +25,7 @@ Node SQLite, dark/gold theme.
   public or hidden; hidden items are shown only to the owner and admins. Consumes six events and
   publishes `profile_updated`.
 - **Points & leaderboard** (`cogs/points.js`): staff award points and record wins; players see
-  `/rp points board` and `/rp points me`. Every change is logged. Events: `points_changed`,
+  `/rp → Points → Board` and `/rp → Points → Me`. Every change is logged. Events: `points_changed`,
   `points_win_recorded`.
 - **Trades** (`cogs/trades.js`): player-to-player offers with recipient-only acceptance, staff confirmation
   for large trades, cancel/decline/expiry. Items are free text (no inventory yet). Events: `trade_proposed`,
@@ -45,12 +45,12 @@ Node SQLite, dark/gold theme.
 | `bot.js` | Startup, `.env` token, cog discovery + migrations, persistent view registration, command sync |
 | `core/db.js` | Node SQLite, versioned per-namespace migrations, guild-scoped tables |
 | `core/panel_engine.js` | Data-driven panels/pages/buttons (DB), JSON export/import, persistent buttons |
-| `core/panel_admin.js` | `/adminpanel panels` admin commands and modals |
+| `core/panel_admin.js` | `Panels in /admin` admin commands and modals |
 | `core/theme.js` | Colors, emojis, footer, banner, progress bar helpers |
 | `core/events.js` | Async pub/sub bus (`war_declared`, `points_changed`, ...) |
 | `core/scheduler.js` | Persistent timers resumed after restart; pings/callbacks |
 | `core/perms.js` | Admin / Neutral Admin checks |
-| `core/settings.js` | `/adminpanel server neutral_role`, `/adminpanel server settings` |
+| `core/settings.js` | `/admin → Server Settings → Neutral role`, `/admin → Server Settings → Settings` |
 | `cogs/_template.js` | Example module for adding a feature |
 
 ## 3. Requirements
@@ -58,10 +58,10 @@ Node SQLite, dark/gold theme.
 - **Guild-scoped:** every table has `guild_id`; every query filters on it.
 - **Persistence:** panel buttons are `DynamicItem`s keyed by DB id (`tcr:pb:<id>`); timers are DB rows.
 - **Panels:** label, emoji, style, text, order, visibility, ephemeral/public are stored per page/button.
-  Admins edit via `/adminpanel panels` commands + modals, or export/import JSON.
+  Admins edit via `Panels in /admin` commands + modals, or export/import JSON.
 - **Decoupling:** features never import each other; they use the event bus, panel providers and the scheduler.
 - **Permissions:** Admin = Administrator or Manage Server. Neutral Admin = a Discord role the owner
-  creates and assigns by hand; `/adminpanel server neutral_role` just records which role it is.
+  creates and assigns by hand; `/admin → Server Settings → Neutral role` just records which role it is.
 - **Secrets:** `DISCORD_TOKEN` from `.env`. Never committed.
 
 ## 4. Out of scope for now

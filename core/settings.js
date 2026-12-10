@@ -5,7 +5,7 @@ import { commands } from "../runtime/discord.js";
 import { discord } from "../runtime/discord.js";
 
 /**
- * /adminpanel server settings (core extension). The Neutral Admin role is created and assigned BY HAND
+ * /admin → Server Settings → Settings (core extension). The Neutral Admin role is created and assigned BY HAND
  * in Discord; here an admin only tells the bot which role it is.
  */
 

@@ -241,8 +241,8 @@ class DynamicItem {
 }
 
 class Select {
-  constructor({ placeholder, min_values, max_values, options }) {
-    this.id = "tcr:view:" + randomUUID();
+  constructor({ custom_id, placeholder, min_values, max_values, options }) {
+    this.id = custom_id ?? "tcr:view:" + randomUUID();
     this.values = [];
     this.builder = new StringSelectMenuBuilder()
       .setCustomId(this.id)
@@ -406,19 +406,18 @@ export const ui = {
   TextInput,
 };
 
-export function optionValue(raw, option, components) {
-  const { name, type } = option;
-  const data = raw.options.get(name);
+export function optionValue(guild, data, option, components) {
+  const { type } = option;
   if (!data) return undefined;
   switch (type) {
     case "User": {
       const value =
         data.member instanceof GuildMember
           ? data.member
-          : raw.guild?.members.cache.get(data.value);
+          : guild?.members.cache.get(data.value);
       if (value) return member(value, components);
-      if (raw.guild)
-        return raw.guild.members
+      if (guild)
+        return guild.members
           .fetch(data.value)
           .then((result) => member(result, components));
       return user(data.user, components);
@@ -545,7 +544,10 @@ export class Components {
     const response = {
       is_done: () => raw.replied || raw.deferred,
       send_message: (...args) => raw.reply(this.payload(...args)),
-      edit_message: (...args) => raw.update(this.payload(...args)),
+      edit_message: (...args) => {
+        const body = this.payload(...args);
+        return raw.deferred ? raw.editReply(body) : raw.update(body);
+      },
       defer: async ({ ephemeral = false } = {}) => {
         if (raw.isMessageComponent() && !ephemeral) return raw.deferUpdate();
         await raw.deferReply(
@@ -574,6 +576,7 @@ export class Components {
       guild_id: raw.guildId ? integer(raw.guildId) : null,
       channel: channel(raw.channel, this),
       channel_id: raw.channelId ? integer(raw.channelId) : null,
+      message: raw.message ? message(raw.message) : null,
       user:
         raw.member instanceof GuildMember
           ? member(raw.member, this)
@@ -605,7 +608,7 @@ export class Components {
       this.#modals.delete(raw.customId);
       for (const field of entry.modal.fields)
         field.value = raw.fields.getTextInputValue(field.id);
-      await entry.modal.on_submit(interaction);
+      await entry.modal.on_submit(interaction, raw.fields);
       return true;
     }
     if (!raw.isMessageComponent()) return false;
@@ -617,8 +620,9 @@ export class Components {
         !(await active.view.interaction_check(interaction))
       )
         return false;
-      if (raw.isStringSelectMenu()) active.item.values = raw.values;
-      await active.item.callback(interaction);
+      const values = raw.isStringSelectMenu() ? raw.values : undefined;
+      if (values) active.item.values = values;
+      await active.item.callback(interaction, values);
       return true;
     }
     for (const Item of persistentItems) {
@@ -629,7 +633,7 @@ export class Components {
         raw.component,
         match.groups,
       );
-      await item.callback(interaction);
+      await item.callback(interaction, raw.isStringSelectMenu() ? raw.values : undefined);
       return true;
     }
     return false;

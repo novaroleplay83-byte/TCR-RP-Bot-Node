@@ -13,16 +13,16 @@ Run `npm test` to check command registration data, button routing, events, timer
 
 ## 3. Slash commands
 
-- [ ] Discord lists `/rp` and `/adminpanel` with their feature categories.
+- [ ] Discord lists one `/rp` and one `/admin`. Each opens its own category menu.
 - [ ] A non-admin cannot run staff commands (expect the "admins and Neutral Admins only" message).
-- [ ] Neutral Admin can run staff commands; Admin-only ones (`/adminpanel war setup`, `/adminpanel points settings`) refuse it.
+- [ ] Neutral Admin can run staff actions. **Server Settings** requires full bot admin access.
 
 ## 4. Persistent buttons (the important part)
 
 - [ ] Post a war request. Click **Approve** / **Deny** labels read correctly.
 - [ ] Restart the bot. Click the same review button again: it still responds (and refuses an already-decided item).
 - [ ] Post a trade offer. Accept/Decline/Cancel show their labels. Restart. Accept still works for the recipient only.
-- [ ] Change a label with `/adminpanel war text btn_approve` (or `/rp trade text btn_accept`) and post a new message: the new label shows.
+- [ ] Change a label with `/admin → Diplomacy → Edit wording btn_approve` (or `/admin → Trades → Edit wording btn_accept`) and post a new message: the new label shows.
 
 ## 5. Timers
 
@@ -39,9 +39,9 @@ Run `npm test` to check command registration data, button routing, events, timer
 
 ## 7. Modals and layouts
 
-- [ ] `/rp trade offer`, `/rp profile bio`, `/rp profile diary_add`, `/adminpanel points settings`, `/adminpanel recap map_add` open forms and save.
+- [ ] `/rp → Trades → Offer`, `/rp → Profiles → Bio`, `/rp → Profiles → Diary add`, `/admin → Points → Settings`, `/admin → Recaps → Add map` open forms and save.
 - [ ] Components V2 panels render: banner, progress bar, buttons, footer.
-- [ ] `/rp profile view` on a hidden profile is visible only to its owner and admins.
+- [ ] `/rp → Profiles → View` on a hidden profile is visible only to its owner and admins.
 
 ## 8. Known gaps (not yet built, not bugs)
 

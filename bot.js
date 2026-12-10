@@ -1,24 +1,29 @@
 import {
-  ApplicationCommandOptionType,
   ApplicationCommandType,
+  ApplicationIntegrationType,
   Client,
   Events,
   GatewayIntentBits,
   InteractionContextType,
   MessageFlags,
+  Routes,
 } from "discord.js";
+import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { Database } from "./core/db.js";
 import { EventBus } from "./core/events.js";
 import { PanelEngine } from "./core/panel_engine.js";
-import { NotAuthorized, admin_only, staff_only } from "./core/perms.js";
+import { CommandMenuControl, openCommandMenu } from "./core/command_menu.js";
+import { NotAuthorized, requireCommandAccess } from "./core/perms.js";
 import { Scheduler } from "./core/scheduler.js";
 import {
   Components,
   app_commands,
   channel,
-  commandOption,
   guild,
   optionValue,
   user,
@@ -26,13 +31,11 @@ import {
 import { setup as setupPanel } from "./core/panel_admin.js";
 import { setup as setupSettings } from "./core/settings.js";
 
-const commandRoots = [
-  { name: "rp", description: "Player commands for The Celestial Realm" },
-  {
-    name: "adminpanel",
-    description: "Server configuration and role-play moderation",
-  },
+const commandMenus = [
+  { name: "rp", description: "Open the player menu" },
+  { name: "admin", description: "Open the administration menu" },
 ];
+const legacyGuildCommands = new Set(["rp", "admin", "adminpanel"]);
 
 function commandRoot(command) {
   return command.permission ? "adminpanel" : "rp";
@@ -51,7 +54,7 @@ export class RPBot extends Client {
     this.scheduler = new Scheduler(this, this.db);
     this.components = new Components();
     this.cogs = new Map();
-    this.dynamicItems = new Set();
+    this.dynamicItems = new Set([CommandMenuControl]);
     this.slashCommands = new Map();
     this.activeInteractions = new Set();
 
@@ -125,48 +128,73 @@ export class RPBot extends Client {
     return channel(await this.channels.fetch(String(id)), this.components);
   }
 
-  commandDefinitions() {
-    return commandRoots.map((root) => {
-      const groups = [];
-      for (const {
-        commandGroup,
-        slashCommands,
-      } of this.slashCommands.values()) {
-        const commands = slashCommands.filter(
-          (command) => commandRoot(command) === root.name,
-        );
-        if (commands.length === 0) continue;
-        groups.push({
-          ...commandGroup,
-          type: ApplicationCommandOptionType.SubcommandGroup,
-          options: commands.map(({ name, description, options = [] }) => ({
-            name,
-            description,
-            type: ApplicationCommandOptionType.Subcommand,
-            options: options.map((option) => ({
-              ...commandOption(option),
-              type: ApplicationCommandOptionType[option.type],
-            })),
-          })),
-        });
-      }
-      return {
-        ...root,
-        type: ApplicationCommandType.ChatInput,
-        ...(this.devGuildId
-          ? {}
-          : { contexts: [InteractionContextType.Guild] }),
-        options: groups,
-      };
+  commandDefinitions(guildId = this.devGuildId) {
+    const scope = guildId ? {} : {
+      contexts: [InteractionContextType.Guild],
+      integration_types: [ApplicationIntegrationType.GuildInstall],
+    };
+    return commandMenus.map((command) => ({
+      ...command,
+      ...scope,
+      type: ApplicationCommandType.ChatInput,
+    }));
+  }
+
+  async syncCommands(applicationId, legacyGuildId) {
+    const guildId = this.devGuildId;
+    const route = guildId
+      ? Routes.applicationGuildCommands(applicationId, guildId)
+      : Routes.applicationCommands(applicationId);
+    const commands = await this.rest.put(route, {
+      body: this.commandDefinitions(),
     });
+    console.info(
+      "Refreshed slash commands in %s: %s",
+      guildId ? `server ${guildId}` : "global scope",
+      commands.map(({ name }) => `/${name}`).join(", "),
+    );
+
+    if (!guildId && legacyGuildId) {
+      const oldCommands = await this.rest.get(
+        Routes.applicationGuildCommands(applicationId, legacyGuildId),
+      );
+      for (const { id, name, type } of oldCommands) {
+        if (type !== ApplicationCommandType.ChatInput || !legacyGuildCommands.has(name)) continue;
+        await this.rest.delete(Routes.applicationGuildCommand(applicationId, legacyGuildId, id));
+        console.info("Removed server copy of /%s in %s", name, legacyGuildId);
+      }
+    }
+  }
+
+  async runCommand(interaction, { cog }, command, rawGuild, getOption) {
+    await requireCommandAccess(interaction, command.permission);
+    try {
+      const values = await Promise.all(
+        (command.options ?? []).map((option) =>
+          optionValue(rawGuild, getOption(option.name), option, this.components),
+        ),
+      );
+      await cog[command.method](interaction, ...values);
+    } catch (error) {
+      if (!cog.cog_app_command_error || error instanceof app_commands.CheckFailure)
+        throw error;
+      await cog.cog_app_command_error(interaction, error);
+    }
   }
 
   async handleInteraction(raw) {
-    let cog;
     let interaction;
     try {
       const autocomplete = raw.isAutocomplete();
       if (raw.isChatInputCommand() || autocomplete) {
+        if (raw.isChatInputCommand() && (
+          raw.commandName === "admin" ||
+          (raw.commandName === "rp" && !raw.options.getSubcommand(false))
+        )) {
+          interaction = this.components.adapt(raw, this);
+          await openCommandMenu(interaction, raw.commandName === "admin" ? "admin" : "player");
+          return;
+        }
         const group = this.slashCommands.get(raw.options.getSubcommandGroup());
         const commandName = raw.options.getSubcommand(false);
         const command = group?.slashCommands.find(
@@ -176,7 +204,6 @@ export class RPBot extends Client {
           if (autocomplete) await raw.respond([]);
           return;
         }
-        cog = group.cog;
         const options = command.options ?? [];
 
         const namespace = autocomplete
@@ -185,27 +212,21 @@ export class RPBot extends Client {
             )
           : undefined;
         interaction = this.components.adapt(raw, this, namespace);
-        if (!raw.guildId)
-          throw new NotAuthorized("Use this command in a server.");
-        if (command.permission === "admin")
-          await admin_only().predicate(interaction);
-        if (command.permission === "staff")
-          await staff_only().predicate(interaction);
         if (autocomplete) {
+          await requireCommandAccess(interaction, command.permission);
           const focused = raw.options.getFocused(true);
           const method = options.find(
             ({ name }) => name === focused.name,
           )?.autocomplete;
           const choices = method
-            ? await cog[method](interaction, focused.value)
+            ? await group.cog[method](interaction, focused.value)
             : [];
           await raw.respond(choices.slice(0, 25));
           return;
         }
-        const values = await Promise.all(
-          options.map((option) => optionValue(raw, option, this.components)),
+        await this.runCommand(
+          interaction, group, command, raw.guild, (name) => raw.options.get(name),
         );
-        await cog[command.method](interaction, ...values);
         return;
       }
 
@@ -223,22 +244,15 @@ export class RPBot extends Client {
         }
       }
     } catch (error) {
+      if (error.code === 10062 || error.code === 40060) {
+        console.warn("Discord interaction callback expired or was already acknowledged (%s).", error.code);
+        return;
+      }
       if (raw.isAutocomplete()) {
         if (!(error instanceof NotAuthorized))
           console.error("Autocomplete failed", error);
         if (!raw.responded) await raw.respond([]).catch(console.error);
         return;
-      }
-      try {
-        if (
-          cog?.cog_app_command_error &&
-          !(error instanceof app_commands.CheckFailure)
-        ) {
-          await cog.cog_app_command_error(interaction, error);
-          return;
-        }
-      } catch (cause) {
-        error = cause;
       }
       const expected = error instanceof app_commands.CheckFailure;
       if (!expected) console.error("Interaction failed", error);
@@ -271,10 +285,25 @@ export class RPBot extends Client {
   }
 }
 
+function lockBotInstance(token) {
+  const key = createHash("sha256").update(token).digest("hex");
+  const lock = new DatabaseSync(join(tmpdir(), `tcr-rp-bot-${key}.db`), { timeout: 0 });
+  try {
+    // The OS releases the lock if the process exits without shutting down.
+    lock.exec("BEGIN IMMEDIATE");
+    return lock;
+  } catch (error) {
+    lock.close();
+    if (error.errcode === 5) return null; // SQLITE_BUSY
+    throw error;
+  }
+}
+
 async function main() {
   const {
     DISCORD_TOKEN,
     DEV_GUILD_ID,
+    COMMAND_GUILD_ID,
     DATABASE_PATH = "data/tcr.db",
   } = process.env;
   if (!DISCORD_TOKEN || DISCORD_TOKEN === "your-bot-token-here") {
@@ -282,27 +311,52 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  if (DEV_GUILD_ID && !/^\d{17,20}$/.test(DEV_GUILD_ID)) {
-    console.error("DEV_GUILD_ID must be a Discord server ID.");
-    process.exitCode = 1;
-    return;
+  for (const [name, value] of Object.entries({ DEV_GUILD_ID, COMMAND_GUILD_ID })) {
+    if (value && !/^\d{17,20}$/.test(value)) {
+      console.error("%s must be a Discord server ID.", name);
+      process.exitCode = 1;
+      return;
+    }
   }
 
-  const bot = new RPBot(DATABASE_PATH, DEV_GUILD_ID || undefined);
+  const syncOnly = process.argv.includes("--sync-commands");
+  const bot = new RPBot(
+    syncOnly ? ":memory:" : DATABASE_PATH,
+    DEV_GUILD_ID || undefined,
+  );
+  if (syncOnly) {
+    try {
+      await bot.load();
+      bot.rest.setToken(DISCORD_TOKEN);
+      const application = await bot.rest.get(Routes.currentApplication());
+      await bot.syncCommands(application.id, COMMAND_GUILD_ID);
+    } catch (error) {
+      console.error("Could not refresh slash commands", error);
+      process.exitCode = 1;
+    } finally {
+      await bot.close();
+    }
+    return;
+  }
+  let instanceLock;
   let closing;
-  const stop = () => (closing ??= bot.close());
+  const stop = () => (closing ??= bot.close().finally(() => instanceLock?.close()));
   for (const signal of ["SIGINT", "SIGTERM"])
     process.once(signal, () => {
       void stop().catch(console.error);
     });
   try {
+    instanceLock = lockBotInstance(DISCORD_TOKEN);
+    if (!instanceLock) {
+      console.error("A bot process is already running locally for this Discord token.");
+      process.exitCode = 1;
+      await stop();
+      return;
+    }
     await bot.load();
     bot.once(Events.ClientReady, async (ready) => {
       try {
-        await ready.application.commands.set(
-          bot.commandDefinitions(),
-          DEV_GUILD_ID || undefined,
-        );
+        await bot.syncCommands(ready.application.id, COMMAND_GUILD_ID);
         bot.components.start();
         bot.scheduler.start();
         console.info(
