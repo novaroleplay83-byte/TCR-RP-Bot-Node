@@ -1,5 +1,4 @@
 import {
-  ApplicationCommandOptionType,
   ApplicationCommandType,
   ApplicationIntegrationType,
   Client,
@@ -20,7 +19,7 @@ import { EventBus } from "./core/events.js";
 import { readMongoBackupConfig, startMongoBackups } from "./core/mongo_backup.js";
 import { PanelEngine } from "./core/panel_engine.js";
 import { CommandMenuControl, openCommandMenu } from "./core/command_menu.js";
-import { NotAuthorized, requireCommandAccess } from "./core/perms.js";
+import { requireCommandAccess } from "./core/perms.js";
 import { Scheduler } from "./core/scheduler.js";
 import {
   Components,
@@ -34,33 +33,26 @@ import { setup as setupPanel } from "./core/panel_admin.js";
 import { setup as setupSettings } from "./core/settings.js";
 
 const commandMenus = [
-  { name: "rp", description: "Open the player menu" },
-  { name: "admin", description: "Open the administration menu" },
+  { name: "rp", description: "Open the player menu", mode: "player" },
+  { name: "admin", description: "Open the administration menu", mode: "admin" },
 ];
-const slashGroupNames = new Map([
-  ["server", "tcr"],
-  ["panels", "panel"],
-  ["registration", "register"],
+// These names were published by earlier versions and may still exist in a server scope.
+const legacyGuildCommands = new Set([
+  ...commandMenus.map(({ name }) => name),
+  "adminpanel",
+  "clock",
+  "panel",
+  "points",
+  "profile",
+  "progress",
+  "recap",
+  "register",
+  "rules",
+  "session",
+  "tcr",
+  "trade",
+  "war",
 ]);
-
-function slashGroupName({ commandGroup: { name } }) {
-  return slashGroupNames.get(name) ?? name;
-}
-
-function slashOption({ name, type, description = name, required = false, autocomplete, ...constraints }) {
-  return {
-    ...constraints,
-    name,
-    type: ApplicationCommandOptionType[type],
-    description,
-    required,
-    ...(autocomplete && { autocomplete: true }),
-  };
-}
-
-function commandRoot(command) {
-  return command.permission ? "adminpanel" : "rp";
-}
 
 export class RPBot extends Client {
   constructor(databasePath, devGuildId) {
@@ -154,20 +146,9 @@ export class RPBot extends Client {
       contexts: [InteractionContextType.Guild],
       integration_types: [ApplicationIntegrationType.GuildInstall],
     };
-    const groups = [...this.slashCommands.values()].map((group) => ({
-      name: slashGroupName(group),
-      description: group.commandGroup.description,
-      options: group.slashCommands.map(({ name, description, options = [] }) => ({
-        name,
-        description,
-        type: ApplicationCommandOptionType.Subcommand,
-        options: options
-          .map(slashOption)
-          .sort((a, b) => Number(b.required) - Number(a.required)),
-      })),
-    }));
-    return [...commandMenus, ...groups].map((command) => ({
-      ...command,
+    return commandMenus.map(({ name, description }) => ({
+      name,
+      description,
       ...scope,
       type: ApplicationCommandType.ChatInput,
     }));
@@ -187,7 +168,6 @@ export class RPBot extends Client {
     );
 
     if (!guildId && legacyGuildId) {
-      const legacyGuildCommands = new Set(["adminpanel", ...body.map(({ name }) => name)]);
       const oldCommands = await this.rest.get(
         Routes.applicationGuildCommands(applicationId, legacyGuildId),
       );
@@ -218,50 +198,17 @@ export class RPBot extends Client {
   async handleInteraction(raw) {
     let interaction;
     try {
-      const autocomplete = raw.isAutocomplete();
-      if (raw.isChatInputCommand() || autocomplete) {
-        if (raw.isChatInputCommand() && (
-          raw.commandName === "admin" ||
-          (raw.commandName === "rp" && !raw.options.getSubcommand(false))
-        )) {
-          interaction = this.components.adapt(raw, this);
-          await openCommandMenu(interaction, raw.commandName === "admin" ? "admin" : "player");
-          return;
-        }
-        const category = raw.options.getSubcommandGroup(false);
-        const group = category
-          ? this.slashCommands.get(category)
-          : [...this.slashCommands.values()].find((entry) => slashGroupName(entry) === raw.commandName);
-        const commandName = raw.options.getSubcommand(false);
-        const command = group?.slashCommands.find(
-          (entry) => entry.name === commandName,
-        );
-        if (!command || (category && commandRoot(command) !== raw.commandName)) {
-          if (autocomplete) await raw.respond([]);
-          return;
-        }
-        const options = command.options ?? [];
-
-        const namespace = autocomplete
-          ? Object.fromEntries(
-              options.map(({ name }) => [name, raw.options.get(name)?.value]),
-            )
-          : undefined;
-        interaction = this.components.adapt(raw, this, namespace);
-        if (autocomplete) {
-          await requireCommandAccess(interaction, command.permission);
-          const focused = raw.options.getFocused(true);
-          const method = options.find(
-            ({ name }) => name === focused.name,
-          )?.autocomplete;
-          const choices = method
-            ? await group.cog[method](interaction, focused.value)
-            : [];
-          await raw.respond(choices.slice(0, 25));
-          return;
-        }
-        await this.runCommand(
-          interaction, group, command, raw.guild, (name) => raw.options.get(name),
+      if (raw.isAutocomplete()) {
+        await raw.respond([]);
+        return;
+      }
+      if (raw.isChatInputCommand()) {
+        interaction = this.components.adapt(raw, this);
+        const menu = commandMenus.find(({ name }) => name === raw.commandName);
+        if (menu) await openCommandMenu(interaction, menu.mode);
+        else await interaction.response.send_message(
+          "Open `/rp` for player actions or `/admin` for staff actions.",
+          { ephemeral: true },
         );
         return;
       }
@@ -285,9 +232,7 @@ export class RPBot extends Client {
         return;
       }
       if (raw.isAutocomplete()) {
-        if (!(error instanceof NotAuthorized))
-          console.error("Autocomplete failed", error);
-        if (!raw.responded) await raw.respond([]).catch(console.error);
+        console.error("Could not dismiss legacy autocomplete", error);
         return;
       }
       const expected = error instanceof app_commands.CheckFailure;

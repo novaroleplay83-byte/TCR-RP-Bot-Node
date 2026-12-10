@@ -13,8 +13,8 @@ Run `npm test` to check command registration data, button routing, events, timer
 
 ## 3. Slash commands
 
-- [ ] Discord lists one `/rp` and one `/admin`. Each opens its own category menu.
-- [ ] `/points me` shows points privately. `/register pending` opens staff review and `/panel page_edit` offers panel and page autocomplete.
+- [ ] Discord lists exactly two commands for the bot, `/rp` and `/admin`. Each opens its own category menu.
+- [ ] **Points → Me** in `/rp` shows points privately. **Registration → Pending** in `/admin` opens staff review, and **RP Clock** contains the clock actions.
 - [ ] A non-admin cannot run staff commands (expect the "admins and Neutral Admins only" message).
 - [ ] Neutral Admin can run staff actions. **Server Settings** requires full bot admin access.
 
