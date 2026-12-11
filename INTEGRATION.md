@@ -61,19 +61,10 @@ Notes on how the features share data and interact. The offline suite runs with `
 
 ## War cog (`cogs/war.js`, `ui/war_ui.js`)
 
-1. **Threads are not implemented.** The request asked for private and public threads, private and
-   public channels. This version announces only to the configured public channel and keeps reviews in the
-   review channel. Private items get no public post. Private threads need `create_private_threads` and a
-   thread-per-item design, which is a follow-up. Channels work through the existing settings.
-2. **Private channels are not created.** Same reason: no channel-creation code yet.
-3. **The ceasefire timer uses the scheduler's callback registry.** The cog registers the callback in
-   `cog_load`, so it works after a restart. `scheduler.unregister_owner` is called on unload.
-4. **`/admin → Diplomacy → End` and the ceasefire expiry both change status.** Ending a war cancels the timer first.
-5. **Review buttons are persistent `DynamicItem`s** (`tcr:war:<wa|wd|ta|td>:<id>`). Only admins can act on them.
-6. **Admins and Neutral Admins both decide.** Review buttons, `review_action`, and trade confirm/reject
-   use `is_staff`, so a Neutral Admin can approve or deny. Settings, wording and the ceasefire/end
-   commands stay Admin-only. Covered by the Neutral Admin review test in `test/bot.test.js`.
-7. **Not verified live:** the components, the persistent buttons after a restart, and the modals.
+1. RP panel requests use one private thread per item. The thread includes both players, designated Neutral Admins, the request, and persistent review controls (`tcr:war:<wa|wd|ta|td>:<id>`). Staff can also review requests from the admin queue. The two parties cannot review their own RP panel request.
+2. The persistent scheduler handles RP panel cooldown reminders and staff declarations’ ceasefire timers. A denied RP panel request cancels its reminder. A standard declaration checks for a completed and approved escalation on the same panel.
+3. Approved diplomacy goes on both parties’ profiles. Public requests also go to the configured announcement channel or the RP panel’s channel. Secret treaty details and their existence are restricted to participants and reviewers in bot views.
+4. Settings, wording and ending wars remain admin actions. The mock Discord tests cover form handling, approval, cooldown reminders, and profile privacy.
 
 ## Progress cog (`cogs/progress.js`, `ui/progress_ui.js`)
 

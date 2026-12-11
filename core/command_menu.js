@@ -58,7 +58,7 @@ const PLAYER_SUMMARIES = {
   registration: "Apply for a nation, check your application, or cancel a pending request.",
   rules: "Browse the rules index and read individual sections.",
   trade: "Offer a trade and check or cancel your open offers.",
-  war: "Browse the wars and treaties you can see.",
+  war: "Browse approved wars and treaties. Use **War procedures** on the RP panel to open a request.",
 };
 
 function labelFor(name) {

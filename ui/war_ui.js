@@ -8,7 +8,6 @@ import {
   slice,
 } from "../runtime/values.js";
 import { discord } from "../runtime/discord.js";
-import { is_staff } from "../core/perms.js";
 import { ui } from "../runtime/discord.js";
 
 /**
@@ -137,13 +136,12 @@ export class ReviewButton extends ui.DynamicItem {
   }
   async callback(interaction) {
     const run = async () => {
-      let gid;
       const cog = get_cog(interaction);
-      if (!hasValue(await is_staff(cog.db, interaction.user))) {
-        throw new WarError(await cog.t(interaction.guild_id || 0, "not_staff"));
-      }
       if (this.k[1] === "d") {
-        gid = interaction.guild_id || 0;
+        const gid = interaction.guild_id || 0;
+        const row = await cog.item(gid, this.item_id);
+        if (!await cog.can_review(row, interaction.user)) throw new WarError(await cog.t(gid, "not_staff"));
+        if (row.status !== "pending") throw new WarError(await cog.t(gid, "already_decided"));
         await interaction.response.send_modal(
           new ReasonModal(
             cog,

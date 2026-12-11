@@ -405,6 +405,7 @@ export class Profiles extends commands.GroupCog {
   }
   /** Only public wars are visible; private wars are recorded hidden, for the parties only. */
   async on_war_declared(event) {
+    if (getValue(event, "from_panel")) return;
     const public_ = getValue(event, "visibility") === "public";
     const gid = event.guild_id;
     const value = `war #${asText(getValue(event, "war_id"))}`;
@@ -494,8 +495,9 @@ export class Profiles extends commands.GroupCog {
     await notice(interaction, await this.t(gid, "saved"));
   }
   async profile_view(guild, owner, viewer) {
-    let facts, row;
     const gid = guild.id;
+    const view = new ui.LayoutView({ timeout: null });
+    view.includesPrivateProfileData = true;
     const children = [];
     if (!hasValue(await this.profile_visible(gid, owner.id, viewer))) {
       children.push(
@@ -505,7 +507,7 @@ export class Profiles extends commands.GroupCog {
       );
       children.push(theme.text(await this.t(gid, "profile_hidden")));
     } else {
-      row = await this.member_row(gid, owner.id);
+      const row = await this.member_row(gid, owner.id);
       children.push(
         theme.text(
           `## ${asText(await this.t(gid, "profile_title", { name: owner.display_name }))}`,
@@ -516,7 +518,12 @@ export class Profiles extends commands.GroupCog {
           hasValue(row["bio"]) ? row["bio"] : await this.t(gid, "bio_empty"),
         ),
       );
-      facts = await this.facts_for(gid, owner.id, viewer);
+      const facts = await this.facts_for(gid, owner.id, viewer);
+      const diplomacy = await this.bot.get_cog("War").profileEntries(gid, owner.id, viewer);
+      view.includesPrivateProfileData = !row.is_public || facts.some((fact) => fact.hidden) || diplomacy.some((entry) => entry.hidden);
+      if (diplomacy.length) {
+        children.push(theme.text(`**Recent diplomacy**\n${diplomacy.map((entry) => entry.text).join("\n")}`));
+      }
       children.push(
         theme.text(
           "**" +
@@ -545,18 +552,12 @@ export class Profiles extends commands.GroupCog {
       );
     }
     children.push(theme.text(theme.footer()));
-    const view = new ui.LayoutView({ timeout: null });
     view.add_item(theme.container(...children));
     return view;
   }
   async view(interaction, member = null) {
     const run = async () => {
       const owner = hasValue(member) ? member : interaction.user;
-      const visible = await this.profile_visible(
-        interaction.guild_id || 0,
-        owner.id,
-        interaction.user,
-      );
       const view = await this.profile_view(
         interaction.guild,
         owner,
@@ -564,7 +565,7 @@ export class Profiles extends commands.GroupCog {
       );
       await interaction.response.send_message({
         view,
-        ephemeral: !hasValue(visible) || owner.id !== interaction.user.id,
+        ephemeral: view.includesPrivateProfileData || owner.id !== interaction.user.id,
       });
     };
     await guarded(interaction, run);

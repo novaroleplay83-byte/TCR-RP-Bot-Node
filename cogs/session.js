@@ -1,11 +1,14 @@
 import { ChannelType, PermissionFlagsBits, escapeMarkdown } from "discord.js";
 import { openPlayerAction } from "../core/command_menu.js";
 import { mapImageFormat, renderMapVideo } from "../core/map_video.js";
-import { requireCommandAccess } from "../core/perms.js";
+import { get_neutral_role_id, NEUTRAL_ADMIN_ROLE_NAME, requireCommandAccess } from "../core/perms.js";
 import { banner } from "../core/theme.js";
 import { app_commands, discord } from "../runtime/discord.js";
 import { PROCEDURES, runSessionSetup } from "../ui/session_setup.js";
 import { SessionForm, sessionButton, sessionView } from "../ui/session_ui.js";
+import { WarError } from "../ui/war_ui.js";
+import { now } from "../runtime/values.js";
+import { MAX_TERMS } from "./war.js";
 
 export const NAMESPACE = "session";
 export const MIGRATIONS = [`
@@ -308,10 +311,20 @@ export class Session {
   async openDiscussion({ interaction, panel }, procedure) {
     await requireCommandAccess(interaction);
     const title = PROCEDURES[procedure];
-    await interaction.response.send_modal(new SessionForm(title, [
-      { key: "participants", label: "Invite participants", type: "users", max: 8, required: true },
-      { key: "notes", label: "What should the participants discuss?", required: true, max: 1200 },
-    ], async (submit, values) => {
+    const fields = [
+      { key: "participants", label: "Other nation's player", type: "users", max: 1, required: true },
+      { key: "notes", label: procedure === "peace" ? "Treaty terms" : "Reason for the request", required: true, max: MAX_TERMS },
+      { key: "minutes", label: "Cooldown in minutes", description: "Enter 1 to 43200 minutes (30 days).", required: true, short: true, max: 5, value: "60" },
+    ];
+    if (procedure === "declaration") fields.push({ key: "mode", label: "Declaration type", type: "choice", options: [
+      { label: "Standard declaration", value: "standard", default: true },
+      { label: "Surprise attack", value: "surprise" },
+    ] });
+    if (procedure === "peace") fields.push({ key: "visibility", label: "Treaty visibility after approval", type: "choice", options: [
+      { label: "Public", value: "public", default: true },
+      { label: "Secret", value: "secret" },
+    ] });
+    await interaction.response.send_modal(new SessionForm(title, fields, async (submit, values) => {
       if (submit.guild_id !== interaction.guild_id || submit.channel_id !== interaction.channel_id) {
         throw new Failure("Open this discussion form from the RP panel channel.");
       }
@@ -319,47 +332,87 @@ export class Session {
     }));
   }
 
-  async createDiscussion(interaction, panel, procedure, { participants, notes }) {
+  async canJoinDiscussion(parent, id) {
+    try {
+      const member = await parent.guild.members.fetch(id);
+      return !member.user.bot && parent.permissionsFor(member)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessagesInThreads]);
+    } catch (error) {
+      if (error.code !== 10007) throw error;
+      return false;
+    }
+  }
+
+  async discussionReviewers(parent, guildId, configured, players) {
+    const available = async (ids) => {
+      const candidates = [...new Set(ids)].filter((id) => !players.includes(id));
+      const access = await Promise.all(candidates.map((id) => this.canJoinDiscussion(parent, id)));
+      return candidates.filter((_, index) => access[index]);
+    };
+    const panelReviewers = await available(configured);
+    if (panelReviewers.length) return panelReviewers;
+    const roleId = await get_neutral_role_id(this.db, guildId);
+    const roles = parent.guild.roles?.cache;
+    const role = roleId ? roles?.get(String(roleId)) : roles?.find(({ name }) => name.toLowerCase() === NEUTRAL_ADMIN_ROLE_NAME);
+    if (!role) return [];
+    const roleReviewers = await available([...role.members.keys()].slice(0, 10));
+    if (roleReviewers.length) return roleReviewers;
+    // The gateway does not always populate the member cache for every role at startup.
+    try {
+      await parent.guild.members.fetch({ time: 8_000 });
+    } catch (error) {
+      console.warn("Unable to refresh Neutral Admin members for RP diplomacy", error.message);
+    }
+    return available([...role.members.keys()].slice(0, 10));
+  }
+
+  async createDiscussion(interaction, panel, procedure, { participants, notes, minutes, mode, visibility = "public" }) {
     await requireCommandAccess(interaction);
     const title = PROCEDURES[procedure];
     const opener = String(interaction.user.id);
-    const selected = [...new Set(participants)].filter((id) => id !== opener);
-    if (!selected.length || selected.length > 8 || !notes) throw new Failure("Select at least one other participant and enter a topic.");
+    const [target] = participants;
+    if (participants.length !== 1 || !/^\d{17,20}$/.test(target) || target === opener) throw new Failure("Select one other player in this server.");
+    if (!notes || notes.length > MAX_TERMS) throw new Failure(`Enter the reason or terms in ${MAX_TERMS} characters or fewer.`);
+    if (!/^\d{1,5}$/.test(minutes) || Number(minutes) < 1 || Number(minutes) > 43200) throw new Failure("Enter a cooldown from 1 to 43200 minutes.");
+    if (procedure !== "peace") visibility = "public";
+    if (!["public", "secret"].includes(visibility)) throw new Failure("Choose Public or Secret for the treaty.");
+    const kind = procedure === "declaration" ? "war" : procedure;
+    const surprise = procedure === "declaration" && mode === "surprise";
     const panelId = this.panelId(interaction.guild_id, panel);
     const adminText = this.db.fetchval("SELECT body FROM panel_pages WHERE guild_id = ? AND panel_id = ? AND key = 'neutral-admins'", [interaction.guild_id, panelId]) ?? "";
-    const admins = [...new Set([...adminText.matchAll(/<@!?(\d{17,20})>/g)].map(([, id]) => id))].slice(0, 10);
-    if (!admins.length) throw new Failure("Ask a staff member to add Neutral Admin member tags to this RP panel before opening a discussion.");
+    const configured = [...new Set([...adminText.matchAll(/<@!?(\d{17,20})>/g)].map(([, id]) => id))].slice(0, 10);
+    const war = this.bot.get_cog("War");
     const lock = `${interaction.guild_id}:${opener}`;
     if (this.openingThreads.has(lock)) throw new Failure("Your private discussion is already being opened.");
+    let thread, itemId;
     this.openingThreads.add(lock);
-    let thread;
     try {
+      war.checkProcedure(interaction.guild_id, panelId, kind, interaction.user.id, BigInt(target), surprise);
       await interaction.response.defer({ ephemeral: true });
       const parent = await this.textChannel(interaction, interaction.channel_id);
       const permissions = parent.permissionsFor(this.bot.user);
-      if (!permissions?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.SendMessagesInThreads])) {
-        throw new Failure("The bot needs permission to create and send messages in private threads here.");
+      if (!permissions?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.ManageThreads])) {
+        throw new Failure("The bot needs View Channel, Create Private Threads, Send Messages in Threads, and Manage Threads here.");
       }
-      const invitees = [...new Set([opener, ...selected, ...admins])];
-      const members = await Promise.all(invitees.map(async (id) => {
-        try {
-          const member = await parent.guild.members.fetch(id);
-          return !member.user.bot && parent.permissionsFor(member)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessagesInThreads]);
-        } catch (error) {
-          if (error.code !== 10007) throw error;
-          return false;
-        }
-      }));
-      const unavailable = invitees.filter((_, index) => !members[index]);
-      if (unavailable.length) throw new Failure(`These members need access to this channel and permission to send messages in threads: ${unavailable.map((id) => `<@${id}>`).join(", ")}.`);
-
-      thread = await parent.threads.create({ name: `${title} discussion`, type: ChannelType.PrivateThread, invitable: false });
+      const players = [opener, target];
+      const access = await Promise.all(players.map((id) => this.canJoinDiscussion(parent, id)));
+      const unavailable = players.filter((_, index) => !access[index]);
+      if (unavailable.length) throw new Failure(`These players need access to this channel and permission to send messages in threads: ${unavailable.map((id) => `<@${id}>`).join(", ")}.`);
+      const reviewers = await this.discussionReviewers(parent, interaction.guild_id, configured, players);
+      if (!reviewers.length) throw new Failure("Add an available Neutral Admin to this RP panel or give one access to this channel and its threads.");
+      const invitees = [...players, ...reviewers];
+      itemId = war.reserveProcedure(interaction, { panelId, kind, target, visibility, notes, surprise, reviewers });
+      thread = await parent.threads.create({ name: `Diplomacy request #${itemId}`, type: ChannelType.PrivateThread, invitable: false });
       for (const id of invitees) await thread.members.add(id);
+      const item = await war.item(interaction.guild_id, itemId);
+      item.cooldown_until = now() + Number(minutes) * 60;
       await thread.send({
-        content: `**${title}** · Opened by <@${opener}>\nNeutral Admins ${admins.map((id) => `<@${id}>`).join(" ")}\n\n${notes}`,
-        allowedMentions: { parse: [], users: admins, repliedUser: false },
+        content: `${invitees.map((id) => `<@${id}>`).join(" ")} A **${title.toLowerCase()}** request is awaiting review.`,
+        allowedMentions: { parse: [], users: invitees, repliedUser: false },
       });
+      const review = await thread.send(this.bot.components.payload({ view: await war.review_view(item) }));
+      war.finishProcedure(item, BigInt(thread.id), BigInt(review.id));
     } catch (error) {
+      if (itemId) this.db.execute("DELETE FROM war_items WHERE id = ? AND status = 'opening'", [itemId]);
       if (thread) {
         try {
           await thread.delete("Private discussion setup failed");
@@ -368,13 +421,14 @@ export class Session {
           throw new Failure(`Discord created <#${thread.id}> but could not finish inviting members. Ask a moderator to review the thread.`);
         }
       }
+      if (error instanceof WarError) throw new Failure(error.message);
       if (error instanceof Failure) throw error;
       console.error("RP discussion setup failed", error);
       throw new Failure("Discord could not open the private discussion. Check the channel’s thread permissions and try again.");
     } finally {
       this.openingThreads.delete(lock);
     }
-    await reply(interaction, `Private ${title.toLowerCase()} discussion opened in <#${thread.id}>.`);
+    await reply(interaction, `Private ${title.toLowerCase()} request #${itemId} opened in <#${thread.id}>. The cooldown has started.`);
   }
 }
 

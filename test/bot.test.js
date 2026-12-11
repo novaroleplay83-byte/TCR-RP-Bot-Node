@@ -232,11 +232,23 @@ test("existing database reopens and timers finish after a restart", async (t) =>
     delay: -5,
     payload: { offer_id: trade },
   });
+  const diplomacy = first.get_cog("War");
+  const procedure = diplomacy.reserveProcedure(mockInteraction().interaction, {
+    panelId: 1, kind: "peace", target: String(PLAYER + 1n), visibility: "secret",
+    notes: "Private agreement", surprise: false, reviewers: [String(NEUTRAL_ROLE)],
+  });
+  const threadId = 333333333333333333n;
+  diplomacy.finishProcedure({ ...(await diplomacy.item(GUILD_ID, procedure)), cooldown_until: 1 }, threadId, 12n);
   await first.close();
 
   const second = new RPBot(path);
   try {
     await second.load();
+    const pings = [];
+    t.mock.method(second.channels, "fetch", async (id) => {
+      assert.equal(id, String(threadId));
+      return { type: ChannelType.PrivateThread, guildId: String(GUILD_ID), send: async (message) => pings.push(message) };
+    });
     second.scheduler.start();
     for (let pass = 0; pass < 30; pass++) {
       if (
@@ -264,6 +276,8 @@ test("existing database reopens and timers finish after a restart", async (t) =>
       ),
       0,
     );
+    assert.equal(pings.length, 1);
+    assert.deepEqual(pings[0].allowedMentions.users, [String(PLAYER), String(PLAYER + 1n)]);
   } finally {
     await second.close();
     rmSync(root, { recursive: true, force: true });
@@ -940,32 +954,132 @@ test("RP timeline and map snapshots remain isolated to their panel", async (t) =
   assert.match(readText(bot.components.payload(replies.at(-1)[0]).components), /Initial map.*Snapshot #1/);
 });
 
-test("RP diplomacy discussions invite the selected players and tag only the Neutral Admins", async (t) => {
+test("RP diplomacy keeps requests private until approval and keeps secret treaties off public profiles", async (t) => {
   const bot = await withBot(t);
   const session = bot.get_cog("Session");
+  const war = bot.get_cog("War");
+  const profiles = bot.get_cog("Profiles");
   const target = "444444444444444444";
   const moderator = String(NEUTRAL_ROLE);
+  const threadId = "333333333333333333";
   await import_panel(bot.panels.store, GUILD_ID, sessionPanel({ title: "Winter", key: "winter", admins: [moderator] }));
   const { interaction, replies } = mockInteraction();
   const invited = [];
   const sent = [];
+  const decisions = [];
   const requested = [];
-  t.mock.method(bot.channels, "fetch", async () => ({
+  const thread = {
+    id: threadId, type: ChannelType.PrivateThread, guildId: String(GUILD_ID), archived: false,
+    members: { add: async (id) => invited.push(id) },
+    messages: { edit: async (id, message) => decisions.push(message) },
+    send: async (message) => { sent.push(message); return { id: String(sent.length) }; },
+    setArchived: async (value) => { thread.archived = value; },
+  };
+  const parent = {
     guildId: String(GUILD_ID), type: ChannelType.GuildText,
     permissionsFor: () => ({ has: () => true }),
     guild: { members: { fetch: async () => ({ user: { bot: false } }) } },
     threads: { create: async (options) => {
       requested.push(options);
-      return { id: "333333333333333333", members: { add: async (id) => invited.push(id) }, send: async (message) => sent.push(message) };
+      return thread;
     } },
-  }));
-  await session.createDiscussion(interaction, "winter", "peace", { participants: [target], notes: "Discuss an in-game armistice. @everyone" });
+  };
+  t.mock.method(bot.channels, "fetch", async (id) => id === threadId ? thread : parent);
+  let modal;
+  interaction.response.send_modal = async (value) => { modal = value; };
+  await session.openDiscussion({ interaction, panel: "winter" }, "peace");
+  assert.equal(modal.toJSON().components[3].component.type, ComponentType.StringSelect);
+  await modal.on_submit(interaction, {
+    getSelectedUsers: () => new Map([[target, {}]]),
+    getTextInputValue: (key) => key === "minutes" ? "1" : "Discuss an in-game armistice. @everyone",
+    getStringSelectValues: () => ["secret"],
+  });
   assert.equal(requested[0].type, ChannelType.PrivateThread);
   assert.equal(requested[0].invitable, false);
   assert.deepEqual(invited, [String(PLAYER), target, moderator]);
-  assert.deepEqual(sent[0].allowedMentions, { parse: [], users: [moderator], repliedUser: false });
-  assert.match(sent[0].content, /in-game armistice/);
+  assert.deepEqual(sent[0].allowedMentions, { parse: [], users: invited, repliedUser: false });
+  assert.match(readText(sent[1].components), /in-game armistice/);
+  assert.doesNotMatch(sent[0].content, /armistice/);
   assert.doesNotMatch(replies.at(-1)[0], /armistice/);
+  const item = await war.item(GUILD_ID, 1);
+  assert.equal(item.status, "pending");
+  assert.equal(item.visibility, "secret");
+  assert.deepEqual(await war.profileEntries(GUILD_ID, PLAYER, member()), []);
+
+  const review = sent[1].components[0].components.find(({ type }) => type === ComponentType.ActionRow);
+  const approve = review.components.find(({ label }) => label === "Approve");
+  const announcements = [];
+  const decision = (viewer, button = approve) => {
+    const { interaction } = mockInteraction(viewer);
+    interaction.client = bot;
+    interaction.guild = { ...guild, get_channel: (id) => id === 10
+      ? { id, send: async (message) => announcements.push(message) }
+      : { get_partial_message: () => ({ edit: async () => {} }) } };
+    return bot.components.route({
+      customId: button.custom_id, component: button,
+      isModalSubmit: () => false, isMessageComponent: () => true, isStringSelectMenu: () => false,
+    }, interaction, bot.dynamicItems);
+  };
+  await decision(member(PLAYER, [], true));
+  assert.equal((await war.item(GUILD_ID, 1)).status, "pending");
+  await decision(member(NEUTRAL_ROLE));
+  assert.equal((await war.item(GUILD_ID, 1)).status, "active");
+  assert.deepEqual(announcements, []);
+  assert.match(readText(decisions[0].components), /in-game armistice[\s\S]*Approved by/);
+  assert.equal(decisions[0].components[0].components.some(({ type }) => type === ComponentType.ActionRow), false);
+  for (const [ownerId, viewer] of [[PLAYER, member()], [BigInt(target), member(BigInt(target))]]) {
+    const profile = mockInteraction(viewer);
+    await profiles.view(profile.interaction, member(ownerId));
+    const payload = bot.components.payload(profile.replies.at(-1)[0]);
+    assert.ok(payload.flags & MessageFlags.Ephemeral);
+    assert.match(readText(payload.components), /Peace treaty #1.*secret/);
+  }
+  const outsider = member(PLAYER + 1n);
+  assert.deepEqual(await war.profileEntries(GUILD_ID, PLAYER, outsider), []);
+  assert.deepEqual(await war.approvedItems(GUILD_ID, outsider, { war: false }), []);
+
+  thread.archived = true;
+  bot.db.execute("UPDATE timers SET fire_at = 0 WHERE id = ?", [item.timer_id]);
+  bot.scheduler.start();
+  for (let tries = 0; tries < 20 && sent.length < 3; tries++) await setTimeout(25);
+  assert.equal(thread.archived, false);
+  assert.match(sent[2].content, /cooldown.*ended/);
+  assert.deepEqual(sent[2].allowedMentions.users, [String(PLAYER), target]);
+
+  const publicThread = { ...thread, id: "333333333333333334", archived: false };
+  parent.threads.create = async () => publicThread;
+  t.mock.method(bot.channels, "fetch", async (id) => id === publicThread.id ? publicThread : parent);
+  await session.createDiscussion(mockInteraction().interaction, "winter", "escalation", {
+    participants: [target], notes: "Public escalation reason", minutes: "2",
+  });
+  assert.deepEqual(await war.profileEntries(GUILD_ID, PLAYER, outsider), []);
+  const publicReview = sent.at(-1).components[0].components.find(({ type }) => type === ComponentType.ActionRow);
+  await decision(member(NEUTRAL_ROLE), publicReview.components[0]);
+  assert.equal(announcements.length, 1);
+  assert.match(readText(bot.components.payload(announcements[0]).components), /War escalation[\s\S]*Public escalation reason/);
+  assert.match((await war.profileEntries(GUILD_ID, PLAYER, outsider))[0].text, /War escalation #2/);
+});
+
+test("standard war declarations require an approved, cooled escalation in the same RP", async (t) => {
+  const bot = await withBot(t);
+  const war = bot.get_cog("War");
+  const target = 444444444444444444n;
+  const { interaction } = mockInteraction();
+  const options = { panelId: 1, target: String(target), notes: "RP event", visibility: "public", reviewers: [String(NEUTRAL_ROLE)] };
+  const reserve = (kind, surprise = false) => war.reserveProcedure(interaction, { ...options, kind, surprise });
+  assert.throws(() => reserve("war"), /requires an approved war escalation/);
+  const surprise = reserve("war", true);
+  assert.equal((await war.item(GUILD_ID, surprise)).surprise, 1);
+  const escalation = reserve("escalation");
+  bot.db.execute("UPDATE war_items SET status = 'active', cooldown_until = ? WHERE id = ?", [Date.now() / 1000 + 60, escalation]);
+  assert.throws(() => reserve("war"), /cooldown ends/);
+  bot.db.execute("UPDATE war_items SET cooldown_until = 0 WHERE id = ?", [escalation]);
+  assert.doesNotThrow(() => reserve("war"));
+  assert.throws(() => war.checkProcedure(GUILD_ID, 2, "war", PLAYER, target, false), /requires an approved war escalation/);
+  const deescalation = reserve("deescalation");
+  bot.db.execute("UPDATE war_items SET status = 'active' WHERE id = ?", [deescalation]);
+  assert.throws(() => reserve("war"), /requires an approved war escalation/);
+  assert.deepEqual((await war.profileEntries(GUILD_ID, target, member(PLAYER + 1n))).map(({ text }) => text.split(" #")[0]), ["War de-escalation", "War escalation"]);
 });
 
 test("players can act on distinct offers to the same recipient and staff can review them", async (t) => {

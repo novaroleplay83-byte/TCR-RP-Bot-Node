@@ -4,6 +4,7 @@ import {
   ChannelType,
   LabelBuilder,
   ModalBuilder,
+  StringSelectMenuBuilder,
   TextInputBuilder,
   TextInputStyle,
   UserSelectMenuBuilder,
@@ -37,6 +38,12 @@ export class SessionForm extends ui.Modal {
         if (value) select.setDefaultChannels(value);
         return row.setChannelSelectMenuComponent(select);
       }
+      if (field.type === "choice") {
+        return row.setStringSelectMenuComponent(new StringSelectMenuBuilder()
+          .setCustomId(key)
+          .setRequired(true)
+          .addOptions(field.options));
+      }
       const input = new TextInputBuilder()
         .setCustomId(key)
         .setRequired(required)
@@ -49,7 +56,8 @@ export class SessionForm extends ui.Modal {
       fields.map(({ key, type }) => {
         if (type === "users") return [key, [...(values.getSelectedUsers(key)?.keys() ?? [])]];
         if (type === "channel") return [key, values.getSelectedChannels(key)?.first()?.id];
-        return [key, values.getTextInputValue(key).trim()];
+        if (type === "choice") return [key, values.getStringSelectValues(key)[0]];
+        return [key, values.getTextInputValue(key)?.trim() ?? ""];
       }),
     ));
   }
