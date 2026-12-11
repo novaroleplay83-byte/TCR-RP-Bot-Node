@@ -65,10 +65,7 @@ export async function _send_error(interaction, text) {
       await interaction.response.send_message({ view, ephemeral: true });
     }
   } catch (error) {
-    if (isInstance(error, discord.HTTPException)) {
-    } else {
-      throw error;
-    }
+    if (!isInstance(error, discord.HTTPException)) throw error;
   }
 }
 
@@ -149,10 +146,7 @@ export class ApplyView extends dui.LayoutView {
     try {
       await interaction.delete_original_response();
     } catch (error) {
-      if (isInstance(error, discord.HTTPException)) {
-      } else {
-        throw error;
-      }
+      if (!isInstance(error, discord.HTTPException)) throw error;
     }
   }
 }

@@ -383,7 +383,7 @@ export class Session {
     const war = this.bot.get_cog("War");
     const lock = `${interaction.guild_id}:${opener}`;
     if (this.openingThreads.has(lock)) throw new Failure("Your private discussion is already being opened.");
-    let thread, itemId;
+    let thread, itemId, reviewers = [];
     this.openingThreads.add(lock);
     try {
       war.checkProcedure(interaction.guild_id, panelId, kind, interaction.user.id, BigInt(target), surprise);
@@ -397,16 +397,25 @@ export class Session {
       const access = await Promise.all(players.map((id) => this.canJoinDiscussion(parent, id)));
       const unavailable = players.filter((_, index) => !access[index]);
       if (unavailable.length) throw new Failure(`These players need access to this channel and permission to send messages in threads: ${unavailable.map((id) => `<@${id}>`).join(", ")}.`);
-      const reviewers = await this.discussionReviewers(parent, interaction.guild_id, configured, players);
-      if (!reviewers.length) throw new Failure("Add an available Neutral Admin to this RP panel or give one access to this channel and its threads.");
-      const invitees = [...players, ...reviewers];
-      itemId = war.reserveProcedure(interaction, { panelId, kind, target, visibility, notes, surprise, reviewers });
+      const candidates = await this.discussionReviewers(parent, interaction.guild_id, configured, players);
+      itemId = war.reserveProcedure(interaction, { panelId, kind, target, visibility, notes, surprise, reviewers: candidates });
       thread = await parent.threads.create({ name: `Diplomacy request #${itemId}`, type: ChannelType.PrivateThread, invitable: false });
-      for (const id of invitees) await thread.members.add(id);
+      for (const id of players) await thread.members.add(id);
+      // A Neutral Admin who cannot be added must not block the players: staff can still decide from Admin → Diplomacy.
+      for (const id of candidates) {
+        try {
+          await thread.members.add(id);
+          reviewers.push(id);
+        } catch (error) {
+          console.warn("Could not add a Neutral Admin to RP diplomacy thread %s: %s", thread.id, error.message);
+        }
+      }
+      const invitees = [...players, ...reviewers];
       const item = await war.item(interaction.guild_id, itemId);
       item.cooldown_until = now() + Number(minutes) * 60;
       await thread.send({
-        content: `${invitees.map((id) => `<@${id}>`).join(" ")} A **${title.toLowerCase()}** request is awaiting review.`,
+        content: `${invitees.map((id) => `<@${id}>`).join(" ")} A **${title.toLowerCase()}** request is awaiting review.` +
+          (reviewers.length ? "" : "\nNo Neutral Admin could be added here. Staff can decide this under **Admin → Diplomacy**."),
         allowedMentions: { parse: [], users: invitees, repliedUser: false },
       });
       const review = await thread.send(this.bot.components.payload({ view: await war.review_view(item) }));
@@ -424,11 +433,13 @@ export class Session {
       if (error instanceof WarError) throw new Failure(error.message);
       if (error instanceof Failure) throw error;
       console.error("RP discussion setup failed", error);
-      throw new Failure("Discord could not open the private discussion. Check the channel’s thread permissions and try again.");
+      const detail = error?.code ? ` (Discord error ${error.code}: ${String(error.message).slice(0, 120)})` : "";
+      throw new Failure(`Discord could not open the private discussion. Check the channel’s thread permissions and try again.${detail}`);
     } finally {
       this.openingThreads.delete(lock);
     }
-    await reply(interaction, `Private ${title.toLowerCase()} request #${itemId} opened in <#${thread.id}>. The cooldown has started.`);
+    await reply(interaction, `Private ${title.toLowerCase()} request #${itemId} opened in <#${thread.id}>. The cooldown has started.` +
+      (reviewers.length ? "" : " No Neutral Admin could be added to the thread, so staff will decide it from **Admin → Diplomacy**."));
   }
 }
 

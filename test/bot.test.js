@@ -9,6 +9,7 @@ import {
   ApplicationIntegrationType,
   ButtonStyle,
   ChannelType,
+  Collection,
   ComponentType,
   GuildMember,
   InteractionContextType,
@@ -1228,4 +1229,48 @@ test("the public RP clock preserves elapsed time and keeps future surprises priv
   await clock.restore();
   assert.notEqual(clock.state(GUILD_ID, panelId).timer_id, timerBeforeRestore);
   assert.match(readText(edits.at(-1).components), /Day 3[\s\S]*Hidden winter invasion/);
+});
+
+test("diplomacy requests are capped per player, still open without a reachable Neutral Admin, and show the other nation on profiles", async (t) => {
+  const bot = await withBot(t);
+  const session = bot.get_cog("Session");
+  const war = bot.get_cog("War");
+  const target = "444444444444444444";
+  const threadId = "333333333333333333";
+  await import_panel(bot.panels.store, GUILD_ID, sessionPanel({ title: "Winter", key: "winter", admins: [] }));
+  const sent = [];
+  const invited = [];
+  const thread = {
+    id: threadId, type: ChannelType.PrivateThread, guildId: String(GUILD_ID), archived: false,
+    members: { add: async (id) => invited.push(id) },
+    messages: { edit: async () => {} },
+    send: async (message) => { sent.push(message); return { id: String(sent.length) }; },
+    setArchived: async () => {},
+  };
+  const parent = {
+    guildId: String(GUILD_ID), type: ChannelType.GuildText,
+    permissionsFor: () => ({ has: () => true }),
+    guild: { members: { fetch: async () => ({ user: { bot: false } }) }, roles: { cache: new Collection() } },
+    threads: { create: async () => thread },
+  };
+  t.mock.method(bot.channels, "fetch", async (id) => id === threadId ? thread : parent);
+  const open = (user, kind = "escalation", other = target) => session.createDiscussion(
+    mockInteraction(user).interaction, "winter", kind, { participants: [other], notes: "Border incident", minutes: "5" });
+
+  // No Neutral Admin can be reached: the request still opens and tells the opener who decides.
+  await open(member());
+  assert.deepEqual(invited, [String(PLAYER), target]);
+  assert.match(sent[0].content, /No Neutral Admin could be added/);
+  assert.equal((await war.item(GUILD_ID, 1)).status, "pending");
+
+  // The opener's profile lists the other nation, not themselves (Discord ids arrive as strings).
+  bot.db.execute("UPDATE war_items SET status = 'active', decided_at = 1 WHERE id = 1");
+  const [entry] = await war.profileEntries(GUILD_ID, String(PLAYER), member(PLAYER + 1n));
+  assert.match(entry.text, new RegExp(`<@${target}>`));
+
+  // Three open requests per player; other players are not blocked by them.
+  await open(member()); await open(member()); await open(member());
+  await assert.rejects(open(member()), /already have 3 requests/);
+  await open(member(PLAYER + 5n));
+  assert.equal(war.open_count(GUILD_ID, PLAYER), 3);
 });

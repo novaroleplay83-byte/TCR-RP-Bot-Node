@@ -1,5 +1,7 @@
-node_modules/
 .env
+.env.*
+!.env.example
+node_modules/
 data/
 *.db
 *.db-wal

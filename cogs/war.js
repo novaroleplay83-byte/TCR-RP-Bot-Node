@@ -69,7 +69,7 @@ export const NAMESPACE = "war";
 export const VISIBILITIES = ["public", "private", "secret"];
 export const TREATY_KINDS = ["alliance", "peace", "trade"];
 const visibilityOptions = (values) => values.map((value) => ({ name: value[0].toUpperCase() + value.slice(1), value }));
-export const MAX_OPEN = 5;
+export const MAX_OPEN = 3;
 export const MAX_TERMS = 800;
 export const CEASEFIRE_KIND = "ceasefire";
 const COOLDOWN_KIND = "diplomacy_cooldown";
@@ -107,7 +107,7 @@ export const DEFAULT_TEXTS = {
   denied_msg: "Denied {kind} #{id}. Reason: {reason}",
   no_items: "Nothing to show.",
   too_many_open:
-    "There are already {max} open requests. Wait for a decision first.",
+    "You already have {max} open requests. Wait for a decision first.",
   not_found: "That item doesn't exist.",
   not_party: "Only the parties and admins can see that.",
   already_decided: "That request was already decided.",
@@ -335,10 +335,11 @@ export class War extends commands.GroupCog {
     }
     return row;
   }
-  open_count(gid) {
+  /** Requests a player has opened that are still waiting for a decision (the cap is per player, not per server). */
+  open_count(gid, requesterId) {
     return this.db.fetchval(
-      "SELECT COUNT(*) FROM war_items WHERE guild_id = ? AND status IN ('opening', 'pending')",
-      [gid],
+      "SELECT COUNT(*) FROM war_items WHERE guild_id = ? AND requester_id = ? AND status IN ('opening', 'pending')",
+      [gid, requesterId],
       0,
     );
   }
@@ -377,7 +378,7 @@ export class War extends commands.GroupCog {
   reserveProcedure({ guild_id: gid, channel_id: channelId, user }, { panelId, kind, target, visibility, notes, surprise, reviewers }) {
     return this.db.transaction(() => {
       this.checkProcedure(gid, panelId, kind, user.id, BigInt(target), surprise);
-      if (this.open_count(gid) >= MAX_OPEN) throw new WarError(`There are already ${MAX_OPEN} requests awaiting review.`);
+      if (this.open_count(gid, user.id) >= MAX_OPEN) throw new WarError(`You already have ${MAX_OPEN} requests awaiting review. Wait for a decision first.`);
       return this.db.execute(
         `INSERT INTO war_items (guild_id, panel_id, source_channel_id, kind, status, visibility, party_a, party_b,
           requester_id, summary, created_at, surprise, reviewer_ids) VALUES (?, ?, ?, ?, 'opening', ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -460,7 +461,7 @@ export class War extends commands.GroupCog {
     const cfg = await this.settings(gid);
     const tooMany = await this.t(gid, "too_many_open", { max: MAX_OPEN });
     const item_id = this.db.transaction(() => {
-      if (this.open_count(gid) >= MAX_OPEN) throw new WarError(tooMany);
+      if (this.open_count(gid, interaction.user.id) >= MAX_OPEN) throw new WarError(tooMany);
       return this.db.execute(
         "INSERT INTO war_items (guild_id, kind, visibility, party_a, party_b, requester_id, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [gid, kind, visibility, party_a.id, party_b.id, interaction.user.id, summary, unixTime()],
@@ -758,7 +759,7 @@ export class War extends commands.GroupCog {
   async profileEntries(gid, ownerId, viewer) {
     const items = await this.approvedItems(gid, viewer, { ownerId, limit: 10 });
     return items.map((item) => {
-      const other = item.party_a === ownerId ? item.party_b : item.party_a;
+      const other = String(item.party_a) === String(ownerId) ? item.party_b : item.party_a;
       return {
         hidden: item.visibility !== "public",
         text: `${diplomacyTitle(item)} #${item.id} · <@${other}>${item.visibility !== "public" ? ` · ${item.visibility}` : ""}`,
