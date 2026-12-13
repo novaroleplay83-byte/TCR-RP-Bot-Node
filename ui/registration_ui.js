@@ -71,22 +71,30 @@ export async function _send_error(interaction, text) {
 
 /** Ephemeral form: one select per ranked choice + submit/cancel. Not persistent. */
 export class ApplyView extends dui.LayoutView {
-  constructor(cog, user_id, nations, max_choices, labels) {
+  constructor(cog, user_id, nations, max_choices, labels, page = 0, draft = { picks: {}, note: "" }) {
     super({ timeout: 600 });
     [this.cog, this.user_id, this.labels] = [cog, user_id, labels];
-    this.picks = {};
+    this.draft = draft;
+    this.picks = draft.picks;
+    const pages = Math.ceil(nations.length / 25);
     const children = [
       theme.text(`## ${asText(labels["title"])}`),
       theme.text(labels["intro"]),
       theme.separator(),
     ];
-    const options = [...iterable(nations)].map(
-      (n) =>
-        new discord.SelectOption({
+    if (pages > 1) {
+      const names = Object.keys(this.picks).map((rank) => {
+        const nation = nations.find(({ id }) => id === this.picks[rank]);
+        return nation ? `${rank}. ${nation.name}` : null;
+      }).filter(Boolean);
+      children.push(theme.text(`Page ${page + 1} of ${pages}${names.length ? `\n${names.join("\n")}` : ""}`));
+    }
+    const options = nations.slice(page * 25, (page + 1) * 25).map(
+      (n) => ({
           label: slice(n["name"], 0, 100),
           value: asText(n["id"]),
-          description: slice(n["slots"] || "", 0, 100) || null,
-        }),
+          description: slice(n["slots"] || "", 0, 100) || undefined,
+      }),
     );
     for (const rank of range(1, Math.min(max_choices, lengthOf(nations)) + 1)) {
       const sel = new dui.Select({
@@ -97,7 +105,7 @@ export class ApplyView extends dui.LayoutView {
         ),
         min_values: 0,
         max_values: 1,
-        options,
+        options: options.map((option) => ({ ...option, default: option.value === String(this.picks[rank]) })),
       });
       const on_pick = async (interaction) => {
         this.picks[rank] = hasValue(sel.values) ? integer(sel.values[0]) : null;
@@ -116,7 +124,22 @@ export class ApplyView extends dui.LayoutView {
     });
     submit.callback = this._submit.bind(this);
     cancel.callback = this._cancel.bind(this);
-    children.push(new dui.ActionRow(submit, cancel));
+    const note = new dui.Button({ label: "Application note", style: discord.ButtonStyle.secondary });
+    note.callback = (interaction) => interaction.response.send_modal(new ApplicationNoteModal(this.draft));
+    const actions = [submit, cancel, note];
+    const navigation = [["Previous", -1], ["Next", 1]];
+    for (const [label, step] of navigation) {
+      const destination = page + step;
+      if (destination < 0 || destination >= pages) continue;
+      const button = new dui.Button({ label, style: discord.ButtonStyle.primary });
+      button.callback = async (interaction) => {
+        const view = new ApplyView(cog, user_id, nations, max_choices, labels, destination, draft);
+        await interaction.response.edit_message({ view });
+        this.stop();
+      };
+      actions.push(button);
+    }
+    children.push(new dui.ActionRow(...actions));
     this.add_item(theme.container(...children));
   }
   async interaction_check(interaction) {
@@ -135,7 +158,7 @@ export class ApplyView extends dui.LayoutView {
       if (lengthOf(new Set(choices)) !== lengthOf(choices)) {
         throw new RegError(await this.cog.t(gid, "duplicate_msg"));
       }
-      await this.cog.submit(interaction, choices);
+      await this.cog.submit(interaction, choices, this.draft.note);
       this.stop();
     };
     await guarded(interaction, run);
@@ -148,6 +171,23 @@ export class ApplyView extends dui.LayoutView {
     } catch (error) {
       if (!isInstance(error, discord.HTTPException)) throw error;
     }
+  }
+}
+
+class ApplicationNoteModal extends dui.Modal {
+  constructor(draft) {
+    super({ title: "Application note" });
+    this.draft = draft;
+    this.note = new dui.TextInput({
+      label: "Details for the review team", style: discord.TextStyle.paragraph,
+      max_length: 1000, required: false, default: draft.note,
+    });
+    this.add_item(this.note);
+  }
+
+  async on_submit(interaction) {
+    this.draft.note = this.note.value;
+    await interaction.response.send_message("Application note saved. Press Submit on the form when ready.", { ephemeral: true });
   }
 }
 
@@ -185,9 +225,10 @@ export class TextModal extends dui.Modal {
     this.add_item(this.value);
   }
   async on_submit(interaction) {
-    await guarded(interaction, () =>
-      this.cog.set_text(interaction, this.key, this.value.value),
-    );
+    await guarded(interaction, async () => {
+      if (!await this.cog.can_review(interaction.user)) throw new RegError(await this.cog.t(interaction.guild_id, "not_staff_msg"));
+      await this.cog.set_text(interaction, this.key, this.value.value);
+    });
   }
 }
 
@@ -254,7 +295,7 @@ export class NationModal extends dui.Modal {
       label: "Capacity (0 = unlimited)",
       max_length: 6,
       required: false,
-      default: hasValue(row) ? asText(row["capacity"]) : "0",
+      default: hasValue(row) ? asText(row["capacity"]) : "1",
     });
     this.f_role = new dui.TextInput({
       label: "Role id or mention (empty = none)",
@@ -282,14 +323,15 @@ export class NationModal extends dui.Modal {
     }
   }
   async on_submit(interaction) {
-    await guarded(interaction, () =>
-      this.cog.save_nation(interaction, this.nation_id, {
+    await guarded(interaction, async () => {
+      if (!await this.cog.can_review(interaction.user)) throw new RegError(await this.cog.t(interaction.guild_id, "not_staff_msg"));
+      await this.cog.save_nation(interaction, this.nation_id, {
         name: this.f_name.value,
         tag: this.f_tag.value,
         capacity: this.f_cap.value,
         role: this.f_role.value,
         enabled: this.f_enabled.value,
-      }),
-    );
+      });
+    });
   }
 }

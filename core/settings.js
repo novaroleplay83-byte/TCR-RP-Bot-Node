@@ -1,6 +1,6 @@
 import * as theme from "./theme.js";
-import { get_neutral_role_id, set_neutral_role_id } from "./perms.js";
-import { asText, hasValue } from "../runtime/values.js";
+import { neutralRoleId, set_neutral_role_id } from "./perms.js";
+import { asText } from "../runtime/values.js";
 import { commands } from "../runtime/discord.js";
 import { discord } from "../runtime/discord.js";
 
@@ -32,15 +32,20 @@ export class Settings extends commands.GroupCog {
   }
   async neutral_role(interaction, role) {
     await set_neutral_role_id(this.bot.db, interaction.guild_id, role.id);
+    const roles = this.bot.guilds.cache.get(String(interaction.guild_id))?.roles.cache;
+    const active = await neutralRoleId(this.bot.db, interaction.guild_id, roles);
+    const status = active === String(role.id) ? `Neutral Admin role set to ${role.mention}.` :
+      `Saved ${role.mention} as the fallback role. The active role is <@&${active}>.`;
     await interaction.response.send_message(
-      `${asText(theme.EMOJI["ok"])} Neutral Admin role set to ${asText(role.mention)}.`,
+      `${asText(theme.EMOJI["ok"])} ${status}`,
       { ephemeral: true, allowed_mentions: discord.AllowedMentions.none() },
     );
   }
   async show(interaction) {
-    const rid = await get_neutral_role_id(this.bot.db, interaction.guild_id);
+    const roles = this.bot.guilds.cache.get(String(interaction.guild_id))?.roles.cache;
+    const rid = await neutralRoleId(this.bot.db, interaction.guild_id, roles);
     await interaction.response.send_message(
-      `Neutral Admin role: ${asText(hasValue(rid) ? `<@&${asText(rid)}>` : 'not set (falls back to a role named "Neutral Admin")')}`,
+      `Neutral Admin role: <@&${rid}>`,
       { ephemeral: true, allowed_mentions: discord.AllowedMentions.none() },
     );
   }

@@ -1,6 +1,6 @@
 # The Celestial Realm RP Bot
 
-A Node.js 24+ Discord bot built with discord.js 14. It includes registration, rules, profiles, progress tracks, points, trades, diplomacy, recaps, and configurable panels. The bot stores its data in SQLite using Node's built-in SQLite module.
+A Node.js 24+ Discord bot built with discord.js 14. It includes registration, rules, profiles, progress tracks, points, trades, diplomacy, recaps, a live world map, and configurable panels. The bot stores its data in SQLite using Node's built-in SQLite module.
 
 ## Set up and run
 
@@ -29,7 +29,7 @@ A Node.js 24+ Discord bot built with discord.js 14. It includes registration, ru
 
 Discord lists two slash commands, `/rp` and `/admin`. Open **Points → Me** in `/rp` to see your points privately or **Registration → Pending** in `/admin` to review applications.
 
-Open **Server Settings → Neutral role** in `/admin` to select the server's Neutral Admin role. Discord server admins and Neutral Admins can run staff commands. Some settings require Discord server administrator or Manage Server permissions. See [the feature specification](SPEC.md) and [the live test checklist](TEST_CHECKLIST.md).
+The bot recognizes Celestial's **RP Neutral Admin** role by ID `1580491405342671040`. Installations that lack that role can set their own role under **Admin → Server Settings → Neutral role**. Staff actions accept the recognized role, Discord Administrator or Manage Server, and the configured bot admin accounts. Some server settings require admin access. See [the feature specification](SPEC.md) and [the live test checklist](TEST_CHECKLIST.md).
 
 Grind (`269168478278254592`), Ghost (`832827672287641630`), and MG (`1103379062891741205`) have full bot admin access in every server where they are members and the bot is installed. In `/admin`, pick members, roles, channels, and files using Discord's form controls. Enter the exact key for actions that ask for a panel, page, or another saved item.
 
@@ -40,12 +40,33 @@ Run `npm run sync:commands` to refresh the Discord command list without restarti
 ## Create an RP
 
 1. Open `/admin` and press **Create new RP**. Choose a name, a panel key and a text channel. Complete the scenario, rules, mechanics, diplomacy and trade forms, then press **Publish RP panel**.
-2. Use **Admin → Panels** to change the panel’s pages, buttons, styles and visibility. Use **Refresh** to update posted copies. To change who gets tagged in private discussions, edit the member tags on the `neutral-admins` page. Each player can have up to 3 diplomacy requests awaiting a decision. If no Neutral Admin can be added to a thread (for example, they cannot see the channel), the request still opens and staff decide it under **Admin → Diplomacy**.
+2. Use **Admin → Panels** to change the panel’s pages, buttons, styles and visibility. Use **Refresh** to update posted copies. Each player can have up to three diplomacy requests awaiting a decision. If no Neutral Admin can join a discussion thread, staff can still decide the request under **Admin → Diplomacy**.
 3. Use **Admin → RP Setup** to add, edit and remove dated timeline events and to upload, reorder or remove map snapshots for that panel. Timeline and map IDs appear in their player views. Maps accept up to 12 PNG, JPEG or WebP snapshots of up to 5 MB each. **Play map progression** generates an MP4 from two or more snapshots in order. Install FFmpeg with `libx264` on the bot host and put it on `PATH` or set `FFMPEG_PATH` to its executable.
-4. Players can use **War procedures** to request an escalation, declaration, de-escalation or peace treaty. They select the other nation’s player, enter the reason or terms, and set the cooldown in minutes. The bot opens a private thread and tags both players and the Neutral Admins listed on the panel. If none are available, it uses the server’s Neutral Admin role. Give the bot **View Channel**, **Create Private Threads**, **Send Messages in Threads** and **Manage Threads** in the panel’s channel. Invitees need **View Channel** and **Send Messages in Threads** there.
+4. Players can use **War procedures** to request an escalation, declaration, de-escalation or peace treaty. They select the other nation’s player, enter the reason or terms, and set the cooldown in minutes. The bot opens a private thread, tags both players and pings the Neutral Admin role. Give the bot **View Channel**, **Create Private Threads**, **Send Messages in Threads** and **Manage Threads** in the panel’s channel. Invitees need **View Channel** and **Send Messages in Threads** there.
 5. Reviewers can approve or deny requests inside the thread. Staff can also use **Admin → Diplomacy → Review**. Approval adds the entry to both players’ profiles and publishes public entries in the configured diplomacy channel or the RP panel’s channel. Secret treaties are visible to the two players and reviewers. The bot pings both players in the thread at cooldown expiry. A standard declaration requires an approved escalation between the same players on the same RP panel and its completed cooldown. Players can select **Surprise attack** to skip escalation.
 
 Each panel has its own timeline and map snapshots. **Players and teams** shows approved registrations for the server, and **Offer a trade** uses the server’s existing trade workflow.
+
+## Review nation applications
+
+- Players open **RP → Registration → Apply**, rank the available nations and can leave an application note. The first application form in a guild with an empty roster and no application history loads 64 WW3 nations with one slot each. Existing rosters continue to use their configured capacities. For a nation with shared team slots, the earliest active approval is its primary owner and later approvals are teammates.
+- The bot creates or reuses a text channel named **#applications**. Its intake notice pings the Neutral Admin role. The applicant and authorized reviewers are invited to a private, non-invitable thread containing the full application. Staff can review through the thread buttons or **Admin → Registration**. Decisions update the application embed, notify the applicant and lock and archive the thread. When a thread is unavailable, the bot tries a DM. Applicants can always check **RP → Registration → Status**.
+- Use **Admin → Registration → Reset** to release a nation. **Upload nations** accepts JSON, CSV, or delimited text. Replace mode keeps matching nation IDs and disables omitted entries so previous approvals remain associated with their nations.
+- Give the bot **Manage Channels** to provision channels. In **#applications**, it needs **View Channel**, **Read Message History**, **Send Messages**, **Embed Links**, **Create Private Threads**, **Send Messages in Threads**, and **Manage Threads**. Applicants and invited reviewers need **View Channel**, **Read Message History**, and **Send Messages in Threads** on the parent. Give the bot permission to mention roles in the relevant review channels if the Neutral Admin role is not mentionable. Discord administrators and members with **Manage Threads** in the parent can access private threads under Discord's moderation rules.
+
+## Publish the WW3 live map
+
+- Open **Admin → Live Map → Publish** to create or reuse **#live-map**. The bot also publishes when the guild records its first relevant approval. Subsequent revisions edit the same post. Staff can use **Refresh** on the message. **RP → Live Map** contains the current view, history, individual revisions, the legend and the list of territory codes.
+- Use **Territory** to update up to 25 country codes at once. Enter the registered owner for **owned**, or the controlling nation for **occupied**. **Disputed** adds gold crosshatching, **unclaimed** clears ownership on the map, and **auto** returns to registration-based coloring. **Link nation** maps a custom registration name to its home country. Use **Coalition** for membership and **Diplomacy** for verified wars, alliances, peace treaties and trade agreements.
+- Registration claims and releases and public diplomacy decisions update the map automatically. **Scope** filters public diplomacy to a selected RP panel, while registration remains server-wide. Private and secret diplomacy stays out of public map history. Manual map updates are public and should describe verified in-game changes.
+- The map uses public-domain [Natural Earth country boundaries](https://www.naturalearthdata.com/downloads/110m-cultural-vectors/) at country resolution. The [WW3 scenario reference](https://constacks.com/wiki/scenarios/world-war-3) supplies the standard starter roster. Geographic outlines and live roleplay state are maintained independently of the game client. No authorized public game-state API was identified, and the [publisher's terms](https://www.conflictnations.com/fileadmin/templates/conflictnations/legal/tos.html) restrict automated game-data collection. Staff record verified game changes through the bot.
+- Give the bot **View Channel**, **Read Message History**, **Send Messages**, **Embed Links**, and **Attach Files** in **#live-map**. Existing RP panel map uploads and progression videos are still available under **RP Setup**.
+
+## Upgrade an existing deployment
+
+Back up the SQLite database, deploy the updated files with the existing environment and database path, run `npm ci`, and start the bot with `npm start`. On a systemd host, stop the old service before backing up and updating, then run `sudo systemctl restart tcr-rp-bot` and check `sudo journalctl -u tcr-rp-bot -n 50 --no-pager`. Run one bot process for the token. Use the same Discord application so existing messages keep their button routing.
+
+Startup applies registration migration 2 and live-map migration 1. Registration adds roster and Discord-delivery fields and indexes while retaining existing applications and nation IDs. Live Map creates SQLite tables for map settings, territory overrides, nation links, coalitions, diplomacy and snapshots. The upgrade has no new environment variables. Reopen any ephemeral forms left open during restart.
 
 ## Run the RP clock
 

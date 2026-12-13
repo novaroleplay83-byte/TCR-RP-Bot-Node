@@ -14,6 +14,7 @@ import {
   MessageFlags,
   ModalBuilder,
   PermissionFlagsBits,
+  PermissionsBitField,
   SeparatorBuilder,
   SeparatorSpacingSize,
   StringSelectMenuBuilder,
@@ -70,6 +71,19 @@ function permissions(raw) {
   };
 }
 
+function interactionMember(raw, components) {
+  if (raw.member instanceof GuildMember) return member(raw.member, components);
+  const userInfo = user(raw.user, components);
+  if (!raw.guildId || !Array.isArray(raw.member?.roles) || !raw.member.permissions) return userInfo;
+  return {
+    ...userInfo,
+    member: true,
+    guild: guild(raw.guild, components) ?? { id: integer(raw.guildId) },
+    roles: raw.member.roles.map((id) => ({ id })),
+    guild_permissions: permissions(new PermissionsBitField(BigInt(raw.member.permissions))),
+  };
+}
+
 export function user(raw, components) {
   return memoize(raw, (value) => ({
     id: integer(value.id),
@@ -122,8 +136,9 @@ export function guild(raw, components) {
     get me() {
       return member(value.members.me, components);
     },
-    get_role: (id) => role(value.roles.cache.get(String(id))),
+    get_role: (id) => role(value.roles?.cache.get(String(id))),
     get_member: (id) => member(value.members.cache.get(String(id)), components),
+    fetch_member: async (id) => member(await value.members.fetch(String(id)), components),
     get_channel: (id) =>
       channel(value.channels.cache.get(String(id)), components),
     get_channel_or_thread: (id) =>
@@ -491,11 +506,15 @@ export class Components {
       ephemeral,
       view,
       file,
+      files,
+      embeds,
       attachments,
     } = typeof content === "string" ? options : (content ?? options);
     const result = { allowedMentions: allowed_mentions };
     if (typeof content === "string") result.content = content.slice(0, 2000);
     if (file) result.files = [file];
+    if (files) result.files = files;
+    if (embeds) result.embeds = embeds;
     if (attachments) result.attachments = attachments;
     let flags = ephemeral ? MessageFlags.Ephemeral : 0;
     if (view) {
@@ -574,15 +593,12 @@ export class Components {
     };
     return {
       client: bot,
-      guild: guild(raw.guild, this),
+      guild: guild(raw.guild, this) ?? (raw.guildId ? { id: integer(raw.guildId) } : null),
       guild_id: raw.guildId ? integer(raw.guildId) : null,
       channel: channel(raw.channel, this),
       channel_id: raw.channelId ? integer(raw.channelId) : null,
       message: raw.message ? message(raw.message) : null,
-      user:
-        raw.member instanceof GuildMember
-          ? member(raw.member, this)
-          : user(raw.user, this),
+      user: interactionMember(raw, this),
       namespace,
       response,
       followup: {

@@ -352,6 +352,7 @@ export async function main() {
         await bot.syncCommands(ready.application.id, COMMAND_GUILD_ID);
         bot.components.start();
         bot.scheduler.start();
+        for (const cog of bot.cogs.values()) cog.cog_ready?.();
         const mongo = readMongoBackupConfig();
         if (mongo) stopBackups = startMongoBackups(mongo);
         console.info(

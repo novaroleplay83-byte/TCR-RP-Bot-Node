@@ -1,9 +1,9 @@
 import { ChannelType, PermissionFlagsBits, escapeMarkdown } from "discord.js";
 import { openPlayerAction } from "../core/command_menu.js";
 import { mapImageFormat, renderMapVideo } from "../core/map_video.js";
-import { get_neutral_role_id, NEUTRAL_ADMIN_ROLE_NAME, requireCommandAccess } from "../core/perms.js";
+import { is_staff, neutralReviewMention, neutralRoleId, requireCommandAccess } from "../core/perms.js";
 import { banner } from "../core/theme.js";
-import { app_commands, discord } from "../runtime/discord.js";
+import { app_commands, discord, member } from "../runtime/discord.js";
 import { PROCEDURES, runSessionSetup } from "../ui/session_setup.js";
 import { SessionForm, sessionButton, sessionView } from "../ui/session_ui.js";
 import { WarError } from "../ui/war_ui.js";
@@ -343,26 +343,23 @@ export class Session {
   }
 
   async discussionReviewers(parent, guildId, configured, players) {
-    const available = async (ids) => {
-      const candidates = [...new Set(ids)].filter((id) => !players.includes(id));
-      const access = await Promise.all(candidates.map((id) => this.canJoinDiscussion(parent, id)));
-      return candidates.filter((_, index) => access[index]);
-    };
-    const panelReviewers = await available(configured);
-    if (panelReviewers.length) return panelReviewers;
-    const roleId = await get_neutral_role_id(this.db, guildId);
     const roles = parent.guild.roles?.cache;
-    const role = roleId ? roles?.get(String(roleId)) : roles?.find(({ name }) => name.toLowerCase() === NEUTRAL_ADMIN_ROLE_NAME);
-    if (!role) return [];
-    const roleReviewers = await available([...role.members.keys()].slice(0, 10));
-    if (roleReviewers.length) return roleReviewers;
-    // The gateway does not always populate the member cache for every role at startup.
-    try {
-      await parent.guild.members.fetch({ time: 8_000 });
-    } catch (error) {
-      console.warn("Unable to refresh Neutral Admin members for RP diplomacy", error.message);
+    const role = roles?.get(await neutralRoleId(this.db, guildId, roles));
+    if (role && !role.members.size) {
+      try {
+        await parent.guild.members.fetch({ time: 8_000 });
+      } catch (error) {
+        console.warn("Unable to refresh Neutral Admin members for RP diplomacy", error.message);
+      }
     }
-    return available([...role.members.keys()].slice(0, 10));
+    const candidates = [...new Set([...configured, ...(role?.members.keys() ?? [])])].filter((id) => !players.includes(id));
+    const access = await Promise.all(candidates.map(async (id) => {
+      if (!await this.canJoinDiscussion(parent, id)) return false;
+      if (role?.members.has(id)) return true;
+      const candidate = await parent.guild.members.fetch(id);
+      return Boolean(candidate.permissions) && await is_staff(this.db, member(candidate, this.bot.components));
+    }));
+    return candidates.filter((_, index) => access[index]);
   }
 
   async createDiscussion(interaction, panel, procedure, { participants, notes, minutes, mode, visibility = "public" }) {
@@ -378,7 +375,10 @@ export class Session {
     const kind = procedure === "declaration" ? "war" : procedure;
     const surprise = procedure === "declaration" && mode === "surprise";
     const panelId = this.panelId(interaction.guild_id, panel);
-    const adminText = this.db.fetchval("SELECT body FROM panel_pages WHERE guild_id = ? AND panel_id = ? AND key = 'neutral-admins'", [interaction.guild_id, panelId]) ?? "";
+    const adminText = this.db.fetchall(
+      "SELECT body FROM panel_pages WHERE guild_id = ? AND panel_id = ? AND key IN ('neutral-admins', 'diplomacy-reviewers')",
+      [interaction.guild_id, panelId],
+    ).map(({ body }) => body).join("\n");
     const configured = [...new Set([...adminText.matchAll(/<@!?(\d{17,20})>/g)].map(([, id]) => id))].slice(0, 10);
     const war = this.bot.get_cog("War");
     const lock = `${interaction.guild_id}:${opener}`;
@@ -410,13 +410,13 @@ export class Session {
           console.warn("Could not add a Neutral Admin to RP diplomacy thread %s: %s", thread.id, error.message);
         }
       }
-      const invitees = [...players, ...reviewers];
+      const { mention, allowedMentions } = await neutralReviewMention(this.db, interaction.guild_id, parent.guild.roles?.cache);
       const item = await war.item(interaction.guild_id, itemId);
       item.cooldown_until = now() + Number(minutes) * 60;
       await thread.send({
-        content: `${invitees.map((id) => `<@${id}>`).join(" ")} A **${title.toLowerCase()}** request is awaiting review.` +
+        content: `${mention} ${players.map((id) => `<@${id}>`).join(" ")} A **${title.toLowerCase()}** request is awaiting review.` +
           (reviewers.length ? "" : "\nNo Neutral Admin could be added here. Staff can decide this under **Admin → Diplomacy**."),
-        allowedMentions: { parse: [], users: invitees, repliedUser: false },
+        allowedMentions: { ...allowedMentions, users: players },
       });
       const review = await thread.send(this.bot.components.payload({ view: await war.review_view(item) }));
       war.finishProcedure(item, BigInt(thread.id), BigInt(review.id));

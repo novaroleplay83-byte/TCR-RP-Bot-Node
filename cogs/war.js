@@ -25,7 +25,7 @@ import {
 } from "../ui/war_ui.js";
 import { commands } from "../runtime/discord.js";
 import { discord } from "../runtime/discord.js";
-import { is_admin, is_staff } from "../core/perms.js";
+import { is_admin, is_staff, neutralReviewMention } from "../core/perms.js";
 import { ui } from "../runtime/discord.js";
 
 /**
@@ -80,7 +80,6 @@ const PROCEDURE_TITLES = {
 };
 const diplomacyTitle = ({ kind, panel_id }) => (panel_id && PROCEDURE_TITLES[kind]) || kind[0].toUpperCase() + kind.slice(1);
 const parties = ({ party_a, party_b }) => [String(party_a), String(party_b)];
-const reviewerIds = (item) => JSON.parse(item.reviewer_ids ?? "[]");
 const cooldownLabel = (item) => `<t:${Math.ceil(item.cooldown_until)}:R>`;
 export const MIGRATIONS = [
   "\n    CREATE TABLE war_settings (\n        guild_id          INTEGER PRIMARY KEY,\n        review_channel_id INTEGER,\n        public_channel_id INTEGER,\n        ceasefire_hours   INTEGER NOT NULL DEFAULT 24\n    );\n    CREATE TABLE war_texts (\n        guild_id INTEGER NOT NULL,\n        key      TEXT    NOT NULL,\n        value    TEXT    NOT NULL,\n        PRIMARY KEY (guild_id, key)\n    );\n    CREATE TABLE war_items (\n        id                INTEGER PRIMARY KEY AUTOINCREMENT,\n        guild_id          INTEGER NOT NULL,\n        kind              TEXT    NOT NULL,\n        status            TEXT    NOT NULL DEFAULT 'pending',\n        visibility        TEXT    NOT NULL DEFAULT 'public',\n        party_a           INTEGER NOT NULL,\n        party_b           INTEGER NOT NULL,\n        requester_id      INTEGER NOT NULL,\n        summary           TEXT    NOT NULL DEFAULT '',\n        review_channel_id INTEGER,\n        review_message_id INTEGER,\n        post_channel_id   INTEGER,\n        ceasefire_until   REAL,\n        timer_id          INTEGER,\n        created_at        REAL    NOT NULL,\n        decided_at        REAL,\n        reviewer_id       INTEGER\n    );\n    CREATE INDEX war_items_guild ON war_items (guild_id, status, kind);\n    ",
@@ -346,7 +345,7 @@ export class War extends commands.GroupCog {
   async can_review(row, member) {
     const id = String(member.id);
     if (row.panel_id && parties(row).includes(id)) return false;
-    return reviewerIds(row).includes(id) || await is_staff(this.db, member);
+    return is_staff(this.db, member);
   }
 
   async can_see(row, member) {
@@ -468,6 +467,15 @@ export class War extends commands.GroupCog {
       );
     });
     const posted = await this._post_review(interaction.guild, await this.item(gid, item_id), cfg);
+    if (!posted) {
+      const roles = this.bot.guilds.cache.get(String(gid))?.roles.cache;
+      const { mention, allowedMentions } = await neutralReviewMention(this.db, gid, roles);
+      try {
+        await interaction.channel?.send(`${mention} A request is awaiting staff review in **Admin → Diplomacy**.`, { allowed_mentions: allowedMentions });
+      } catch (error) {
+        log.warning("Could not notify staff of diplomacy request %s: %s", item_id, error.message);
+      }
+    }
     await notice(interaction, await this.t(gid, posted ? "submitted" : "submitted_queue"));
     return item_id;
   }
@@ -511,7 +519,11 @@ export class War extends commands.GroupCog {
     try {
       const ch = guild.get_channel(cfg.review_channel_id) ?? await this.bot.fetch_channel(cfg.review_channel_id);
       if (!ch?.send) return null;
-      const msg = await ch.send({ view: await this.review_view(item) });
+      const roles = this.bot.guilds.cache.get(String(item.guild_id))?.roles.cache;
+      const { mention, allowedMentions } = await neutralReviewMention(this.db, item.guild_id, roles);
+      const view = await this.review_view(item);
+      view.children[0].children.unshift(theme.text(`${mention} A diplomacy request is awaiting review.`));
+      const msg = await ch.send({ view, allowed_mentions: allowedMentions });
       this.db.execute(
         "UPDATE war_items SET review_channel_id = ?, review_message_id = ? WHERE id = ? AND guild_id = ?",
         [ch.id, msg.id, item.id, item.guild_id],
@@ -583,6 +595,12 @@ export class War extends commands.GroupCog {
     if (!changed) {
       throw new WarError(await this.t(gid, "already_decided"));
     }
+    console.info("Diplomacy request %s in guild %s %s by %s", item_id, gid, approve ? "approved" : "denied", interaction.user.id);
+    if (approve && row.visibility === "public") {
+      this.bot.events.publish_nowait("diplomacy_changed", gid, {
+        description: `${diplomacyTitle(row)} #${item_id} approved.`, reviewer_id: interaction.user.id,
+      });
+    }
     if (!hasValue(approve)) {
       await this._close_review(
         interaction.guild,
@@ -603,7 +621,7 @@ export class War extends commands.GroupCog {
     if (row.kind === "war") await this._activate_war(interaction.guild, row, cfg, a, b);
     else if (TREATY_KINDS.includes(row.kind)) await this._activate_treaty(interaction.guild, row, cfg, a, b);
     else await this._announce(interaction.guild, cfg, row.visibility, `${a} and ${b}\n${row.summary}`, { title: diplomacyTitle(row) });
-    await this._close_review(interaction.guild, row, `Approved by ${interaction.user.mention}`);
+    await this._close_review(interaction.guild, row, "Approved by staff.");
     await notice(interaction, row.panel_id ? `${diplomacyTitle(row)} #${item_id} approved and recorded.` :
       row.kind === "war" ? `War #${item_id} approved.` : `Treaty #${item_id} approved and recorded.`);
   }
@@ -832,10 +850,8 @@ ${row.surprise ? "Surprise attack\n" : ""}${row.cooldown_until && row.status !==
     ceasefire_hours = null,
   ) {
     const run = async () => {
-      if (!hasValue(is_admin(interaction.user))) {
-        throw new WarError(
-          await this.t(interaction.guild_id || 0, "not_admin"),
-        );
+      if (!is_admin(interaction.user)) {
+        throw new WarError(await this.t(interaction.guild_id || 0, "not_admin"));
       }
       const gid = interaction.guild_id || 0;
       await this.settings(gid);
@@ -864,7 +880,7 @@ ${row.surprise ? "Surprise attack\n" : ""}${row.cooldown_until && row.status !==
   async end(interaction, item_id, reason = null) {
     const run = async () => {
       let ch;
-      if (!hasValue(is_admin(interaction.user))) {
+      if (!is_admin(interaction.user)) {
         throw new WarError(
           await this.t(interaction.guild_id || 0, "not_admin"),
         );
@@ -884,6 +900,11 @@ ${row.surprise ? "Surprise attack\n" : ""}${row.cooldown_until && row.status !==
         "UPDATE war_items SET status = 'ended', decided_at = ? WHERE id = ?",
         [unixTime(), item_id],
       );
+      if (row.visibility === "public") {
+        this.bot.events.publish_nowait("diplomacy_changed", gid, {
+          description: `War #${item_id} ended.`, reviewer_id: interaction.user.id,
+        });
+      }
       const text = await this.t(gid, "war_ended_msg", {
         id: item_id,
         a: `<@${asText(row["party_a"])}>`,

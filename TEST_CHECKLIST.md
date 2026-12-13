@@ -8,7 +8,7 @@ Run `npm test` to check command registration data, button routing, events, timer
 
 1. Copy `.env.example` to `.env`, set `DISCORD_TOKEN`, and set `DEV_GUILD_ID` to your test server.
 2. In the Developer Portal, enable the **Server Members** intent.
-3. Create the **Neutral Admin** role by hand and give it to a test account.
+3. Give a test account the Neutral Admin role. In a test guild with a different role ID, select it through **Admin → Server Settings → Neutral role**.
 4. Run `npm start`. Check the log for the bot account and its server count.
 
 ## 3. Slash commands
@@ -35,7 +35,7 @@ Run `npm test` to check command registration data, button routing, events, timer
 
 - [ ] The bot can post in the review, public, trade and leaderboard channels it is set to.
 - [ ] Private war: nothing appears in the public channel.
-- [ ] Secret treaty: the public sees "A secret treaty exists" with no parties.
+- [ ] A secret treaty stays visible to its parties and authorized reviewers. The public channel and live map reveal no treaty details.
 - [ ] Nickname and role changes on approval: the bot can rename members below its top role, and reports owner / higher-role members instead of failing.
 
 ## 7. Modals and layouts
@@ -44,8 +44,16 @@ Run `npm test` to check command registration data, button routing, events, timer
 - [ ] Components V2 panels render: banner, progress bar, buttons, footer.
 - [ ] `/rp → Profiles → View` on a hidden profile is visible only to its owner and admins.
 
-## 8. Known gaps (not yet built, not bugs)
+## 8. Nation applications
 
-- Private and public threads are not created. Visibility is enforced by posting rules only.
-- Map images are stored as Discord attachment URLs; they may expire.
-- Level-up announcements are published as events but not posted to a channel.
+- [ ] Apply from **RP → Registration** and from a configured RP panel. In a fresh guild, browse all pages of the 64-nation roster.
+- [ ] Submit two applications. Confirm that one **#applications** channel is used, the role receives the alert, and only each applicant and authorized staff can open the corresponding private thread.
+- [ ] Restart the bot and decide an existing application using its original button as a Neutral Admin. Confirm the embed changes, the applicant receives a status notice, and the thread is locked and archived.
+- [ ] Approve competing applications for a single-slot nation and verify only one succeeds. Use **Reset** to release it and confirm it can be selected again.
+
+## 9. WW3 live map
+
+- [ ] Use **Admin → Live Map → Publish** and verify that the bot creates or reuses **#live-map**.
+- [ ] Record a territorial transfer, occupation, dispute and coalition. Confirm the PNG and downloadable legend update on the same message.
+- [ ] Approve public and secret diplomatic requests. Confirm the public decision updates the map and the secret one stays private.
+- [ ] Restart and use the existing **Refresh** button as staff. Open a historical revision from **RP → Live Map** and confirm it shows the earlier control state.

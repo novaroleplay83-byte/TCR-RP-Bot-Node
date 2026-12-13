@@ -1,0 +1,322 @@
+[
+  {
+    "name": "Afghanistan",
+    "tag": "AFG",
+    "capacity": 1
+  },
+  {
+    "name": "Algeria",
+    "tag": "DZA",
+    "capacity": 1
+  },
+  {
+    "name": "Angola",
+    "tag": "AGO",
+    "capacity": 1
+  },
+  {
+    "name": "Argentina",
+    "tag": "ARG",
+    "capacity": 1
+  },
+  {
+    "name": "Australia",
+    "tag": "AUS",
+    "capacity": 1
+  },
+  {
+    "name": "Austria",
+    "tag": "AUT",
+    "capacity": 1
+  },
+  {
+    "name": "Belarus",
+    "tag": "BLR",
+    "capacity": 1
+  },
+  {
+    "name": "Bolivia",
+    "tag": "BOL",
+    "capacity": 1
+  },
+  {
+    "name": "Brazil",
+    "tag": "BRA",
+    "capacity": 1
+  },
+  {
+    "name": "Cameroon",
+    "tag": "CMR",
+    "capacity": 1
+  },
+  {
+    "name": "Canada",
+    "tag": "CAN",
+    "capacity": 1
+  },
+  {
+    "name": "Chad",
+    "tag": "TCD",
+    "capacity": 1
+  },
+  {
+    "name": "Chile",
+    "tag": "CHL",
+    "capacity": 1
+  },
+  {
+    "name": "China",
+    "tag": "CHN",
+    "capacity": 1
+  },
+  {
+    "name": "Colombia",
+    "tag": "COL",
+    "capacity": 1
+  },
+  {
+    "name": "Cuba",
+    "tag": "CUB",
+    "capacity": 1
+  },
+  {
+    "name": "DR Congo",
+    "tag": "COD",
+    "capacity": 1
+  },
+  {
+    "name": "Egypt",
+    "tag": "EGY",
+    "capacity": 1
+  },
+  {
+    "name": "Ethiopia",
+    "tag": "ETH",
+    "capacity": 1
+  },
+  {
+    "name": "Finland",
+    "tag": "FIN",
+    "capacity": 1
+  },
+  {
+    "name": "France",
+    "tag": "FRA",
+    "capacity": 1
+  },
+  {
+    "name": "Germany",
+    "tag": "DEU",
+    "capacity": 1
+  },
+  {
+    "name": "Greece",
+    "tag": "GRC",
+    "capacity": 1
+  },
+  {
+    "name": "India",
+    "tag": "IND",
+    "capacity": 1
+  },
+  {
+    "name": "Indonesia",
+    "tag": "IDN",
+    "capacity": 1
+  },
+  {
+    "name": "Iran",
+    "tag": "IRN",
+    "capacity": 1
+  },
+  {
+    "name": "Iraq",
+    "tag": "IRQ",
+    "capacity": 1
+  },
+  {
+    "name": "Israel",
+    "tag": "ISR",
+    "capacity": 1
+  },
+  {
+    "name": "Italy",
+    "tag": "ITA",
+    "capacity": 1
+  },
+  {
+    "name": "Japan",
+    "tag": "JPN",
+    "capacity": 1
+  },
+  {
+    "name": "Kazakhstan",
+    "tag": "KAZ",
+    "capacity": 1
+  },
+  {
+    "name": "Kenya",
+    "tag": "KEN",
+    "capacity": 1
+  },
+  {
+    "name": "Libya",
+    "tag": "LBY",
+    "capacity": 1
+  },
+  {
+    "name": "Mali",
+    "tag": "MLI",
+    "capacity": 1
+  },
+  {
+    "name": "Mexico",
+    "tag": "MEX",
+    "capacity": 1
+  },
+  {
+    "name": "Mongolia",
+    "tag": "MNG",
+    "capacity": 1
+  },
+  {
+    "name": "Morocco",
+    "tag": "MAR",
+    "capacity": 1
+  },
+  {
+    "name": "Mozambique",
+    "tag": "MOZ",
+    "capacity": 1
+  },
+  {
+    "name": "Myanmar",
+    "tag": "MMR",
+    "capacity": 1
+  },
+  {
+    "name": "Namibia",
+    "tag": "NAM",
+    "capacity": 1
+  },
+  {
+    "name": "New Zealand",
+    "tag": "NZL",
+    "capacity": 1
+  },
+  {
+    "name": "Nigeria",
+    "tag": "NGA",
+    "capacity": 1
+  },
+  {
+    "name": "North Korea",
+    "tag": "PRK",
+    "capacity": 1
+  },
+  {
+    "name": "Norway",
+    "tag": "NOR",
+    "capacity": 1
+  },
+  {
+    "name": "Pakistan",
+    "tag": "PAK",
+    "capacity": 1
+  },
+  {
+    "name": "Peru",
+    "tag": "PER",
+    "capacity": 1
+  },
+  {
+    "name": "Philippines",
+    "tag": "PHL",
+    "capacity": 1
+  },
+  {
+    "name": "Poland",
+    "tag": "POL",
+    "capacity": 1
+  },
+  {
+    "name": "Romania",
+    "tag": "ROU",
+    "capacity": 1
+  },
+  {
+    "name": "Russia",
+    "tag": "RUS",
+    "capacity": 1
+  },
+  {
+    "name": "Saudi Arabia",
+    "tag": "SAU",
+    "capacity": 1
+  },
+  {
+    "name": "Serbia",
+    "tag": "SRB",
+    "capacity": 1
+  },
+  {
+    "name": "South Africa",
+    "tag": "ZAF",
+    "capacity": 1
+  },
+  {
+    "name": "South Korea",
+    "tag": "KOR",
+    "capacity": 1
+  },
+  {
+    "name": "Spain",
+    "tag": "ESP",
+    "capacity": 1
+  },
+  {
+    "name": "Sweden",
+    "tag": "SWE",
+    "capacity": 1
+  },
+  {
+    "name": "Syria",
+    "tag": "SYR",
+    "capacity": 1
+  },
+  {
+    "name": "Thailand",
+    "tag": "THA",
+    "capacity": 1
+  },
+  {
+    "name": "Turkey",
+    "tag": "TUR",
+    "capacity": 1
+  },
+  {
+    "name": "Ukraine",
+    "tag": "UKR",
+    "capacity": 1
+  },
+  {
+    "name": "United Kingdom",
+    "tag": "GBR",
+    "capacity": 1
+  },
+  {
+    "name": "United States",
+    "tag": "USA",
+    "capacity": 1
+  },
+  {
+    "name": "Venezuela",
+    "tag": "VEN",
+    "capacity": 1
+  },
+  {
+    "name": "Vietnam",
+    "tag": "VNM",
+    "capacity": 1
+  }
+]

@@ -1,4 +1,7 @@
 import * as theme from "../core/theme.js";
+import { readFileSync } from "node:fs";
+import { KeyedQueue } from "../core/discord_channels.js";
+import { ApplicationReview } from "../core/application_review.js";
 import {
   ApplyView,
   NationModal,
@@ -31,7 +34,6 @@ import {
 } from "../runtime/values.js";
 
 import { PageContent, PageContext } from "../core/panel_engine.js";
-import { SQLiteIntegrityError } from "../core/db.js";
 import { commands } from "../runtime/discord.js";
 import { discord } from "../runtime/discord.js";
 import { dumps, loads } from "../core/db.js";
@@ -69,17 +71,37 @@ import { ui } from "../runtime/discord.js";
  *
  * All user-facing wording lives in registration_texts (seeded with defaults, edited with
  * /admin → Registration → Edit wording); nation names, tags, capacities and roles live in registration_nations.
- * Limit: 25 nations per guild (a Discord select menu holds 25 options).
+ * The application form paginates Discord's 25-option select menus.
  */
 
 export const log = getLogger("tcr.registration");
 export const NAMESPACE = "registration";
-export const MAX_NATIONS = 25;
+export const MAX_NATIONS = 250;
 export const MAX_CHOICES = 5;
 export const MAX_UPLOAD_BYTES = 100000;
 export const NICK_LIMIT = 32;
+const WW3_ROSTER = JSON.parse(readFileSync(new URL("../assets/ww3-roster.json", import.meta.url), "utf8"));
 export const MIGRATIONS = [
   "\n    CREATE TABLE registration_settings (\n        guild_id          INTEGER PRIMARY KEY,\n        is_open           INTEGER NOT NULL DEFAULT 1,\n        max_choices       INTEGER NOT NULL DEFAULT 3,\n        review_channel_id INTEGER,\n        prefix_format     TEXT    NOT NULL DEFAULT '[{tag}] {name}'\n    );\n    CREATE TABLE registration_texts (\n        guild_id INTEGER NOT NULL,\n        key      TEXT    NOT NULL,\n        value    TEXT    NOT NULL,\n        PRIMARY KEY (guild_id, key)\n    );\n    CREATE TABLE registration_nations (\n        id       INTEGER PRIMARY KEY AUTOINCREMENT,\n        guild_id INTEGER NOT NULL,\n        name     TEXT    NOT NULL COLLATE NOCASE,\n        tag      TEXT    NOT NULL,\n        capacity INTEGER NOT NULL DEFAULT 0,\n        role_id  INTEGER,\n        enabled  INTEGER NOT NULL DEFAULT 1,\n        position INTEGER NOT NULL DEFAULT 0,\n        UNIQUE (guild_id, name)\n    );\n    CREATE TABLE registration_requests (\n        id                INTEGER PRIMARY KEY AUTOINCREMENT,\n        guild_id          INTEGER NOT NULL,\n        user_id           INTEGER NOT NULL,\n        status            TEXT    NOT NULL DEFAULT 'pending',\n        choices           TEXT    NOT NULL DEFAULT '[]',\n        nation_id         INTEGER,\n        reviewer_id       INTEGER,\n        note              TEXT,\n        review_channel_id INTEGER,\n        review_message_id INTEGER,\n        base_name         TEXT,\n        created_at        REAL    NOT NULL,\n        decided_at        REAL\n    );\n    CREATE UNIQUE INDEX registration_one_pending\n        ON registration_requests (guild_id, user_id) WHERE status = 'pending';\n    CREATE INDEX registration_req_user ON registration_requests (guild_id, user_id);\n    ",
+  `ALTER TABLE registration_settings ADD COLUMN roster_initialized INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE registration_settings ADD COLUMN application_channel_id INTEGER;
+   ALTER TABLE registration_requests ADD COLUMN application_channel_id INTEGER;
+   ALTER TABLE registration_requests ADD COLUMN application_note TEXT;
+   ALTER TABLE registration_requests ADD COLUMN alert_message_id INTEGER;
+   ALTER TABLE registration_requests ADD COLUMN decision_notice_id INTEGER;
+   ALTER TABLE registration_requests ADD COLUMN review_sync INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE registration_requests ADD COLUMN review_attempt_at REAL NOT NULL DEFAULT 0;
+   UPDATE registration_requests SET review_sync = 1 WHERE status = 'pending' AND review_message_id IS NULL;
+   CREATE TABLE registration_thread_reviewers (
+     request_id INTEGER NOT NULL REFERENCES registration_requests(id) ON DELETE CASCADE,
+     user_id INTEGER NOT NULL,
+     checked_at REAL NOT NULL,
+     PRIMARY KEY (request_id, user_id)
+   );
+   CREATE INDEX registration_thread_reviewers_user ON registration_thread_reviewers(user_id, request_id);
+   CREATE INDEX registration_thread_reviewers_check ON registration_thread_reviewers(checked_at);
+   CREATE INDEX registration_review_sync ON registration_requests(review_sync, review_attempt_at) WHERE review_sync = 1;
+   CREATE INDEX registration_nation_usage ON registration_requests(guild_id, nation_id) WHERE status = 'approved';`,
 ];
 export const DEFAULT_TEXTS = {
   apply_title: "Choose your nation",
@@ -194,7 +216,7 @@ export function parse_nation_file(raw, filename) {
         line: i,
         name: asText(getValue(item, "name", "")).trim(),
         tag: asText(getValue(item, "tag") || "").trim(),
-        capacity: getValue(item, "capacity", 0),
+        capacity: getValue(item, "capacity", 1),
         role_id: getValue(item, "role_id"),
       });
     }
@@ -220,7 +242,7 @@ export function parse_nation_file(raw, filename) {
         line: n,
         name: cells[0],
         tag: lengthOf(cells) > 1 ? cells[1] : "",
-        capacity: lengthOf(cells) > 2 ? cells[2] : 0,
+        capacity: lengthOf(cells) > 2 ? cells[2] : 1,
         role_id: lengthOf(cells) > 3 ? cells[3] : null,
       });
     }
@@ -249,7 +271,7 @@ export function parse_nation_file(raw, filename) {
     }
     try {
       capacity = integer(r["capacity"] || 0);
-      if (capacity < 0) {
+      if (!Number.isSafeInteger(capacity) || capacity < 0) {
         throw new ValueError();
       }
     } catch (error) {
@@ -355,7 +377,7 @@ export class Registration extends commands.GroupCog {
       method: "setup_",
       permission: "staff",
       options: [
-        { name: "review_channel", type: "Channel", required: false },
+        { name: "review_channel", type: "Channel", required: false, description: "An existing #applications channel" },
         {
           name: "max_choices",
           type: "Integer",
@@ -410,7 +432,7 @@ export class Registration extends commands.GroupCog {
           name: "mode",
           type: "String",
           required: false,
-          description: "replace wipes the list first; add skips existing names",
+          description: "replace disables omitted nations; add keeps active entries",
           choices: [
             { name: "replace", value: "replace" },
             { name: "add", value: "add" },
@@ -436,6 +458,8 @@ export class Registration extends commands.GroupCog {
     super();
     this.bot = bot;
     this.db = bot.db;
+    this.reviews = new ApplicationReview(this);
+    this.memberUpdates = new KeyedQueue();
   }
   async cog_load() {
     this.bot.add_dynamic_items(ReviewButton);
@@ -449,10 +473,14 @@ export class Registration extends commands.GroupCog {
     });
   }
   async cog_unload() {
+    await this.reviews.stop();
     this.bot.remove_dynamic_items(ReviewButton);
     this.bot.panels.unregister_provider("registration_nations");
     this.bot.panels.unregister_provider("registration_status");
     this.bot.events.unsubscribe_owner(this);
+  }
+  cog_ready() {
+    this.reviews.start();
   }
   async cog_app_command_error(interaction, error) {
     error = error?.["original"] ?? error;
@@ -567,8 +595,8 @@ export class Registration extends commands.GroupCog {
       throw new RegError("The name can't be empty.");
     }
     try {
-      cap = integer(capacity.trim() || 0);
-      if (cap < 0) {
+      cap = integer(capacity.trim() || 1);
+      if (!Number.isSafeInteger(cap) || cap < 0) {
         throw new ValueError();
       }
     } catch (error) {
@@ -602,7 +630,7 @@ export class Registration extends commands.GroupCog {
     }
     if (nation_id === null) {
       count = this.db.fetchval(
-        "SELECT COUNT(*) FROM registration_nations WHERE guild_id = ?",
+        "SELECT COUNT(*) FROM registration_nations WHERE guild_id = ? AND enabled = 1",
         [gid],
         0,
       );
@@ -615,38 +643,48 @@ export class Registration extends commands.GroupCog {
         "INSERT INTO registration_nations (guild_id, name, tag, capacity, role_id, enabled, position) VALUES (?, ?, ?, ?, ?, ?, ?)",
         [gid, name, tag, cap, role_id, integer(is_on), count],
       );
+      this.bot.events.publish_nowait("registration_roster_changed", gid);
       await this.say(interaction, `Nation **${asText(name)}** added.`);
     } else {
       this.db.execute(
         "UPDATE registration_nations SET name=?, tag=?, capacity=?, role_id=?, enabled=? WHERE id=? AND guild_id=?",
         [name, tag, cap, role_id, integer(is_on), nation_id, gid],
       );
+      this.bot.events.publish_nowait("registration_roster_changed", gid);
       await this.say(interaction, `Nation **${asText(name)}** updated.`);
     }
   }
+  initializeRoster(guildId) {
+    this.db.transaction(() => {
+      this.db.execute("INSERT OR IGNORE INTO registration_settings (guild_id) VALUES (?)", [guildId]);
+      const initialized = this.db.fetchval("SELECT roster_initialized FROM registration_settings WHERE guild_id = ?", [guildId]);
+      if (initialized) return;
+      const hasNations = this.db.fetchval("SELECT 1 FROM registration_nations WHERE guild_id = ? LIMIT 1", [guildId]);
+      const hasHistory = this.db.fetchval("SELECT 1 FROM registration_requests WHERE guild_id = ? LIMIT 1", [guildId]);
+      if (!hasNations && !hasHistory) {
+        for (const [position, nation] of WW3_ROSTER.entries()) {
+          this.db.execute(
+            "INSERT INTO registration_nations (guild_id, name, tag, capacity, position) VALUES (?, ?, ?, ?, ?)",
+            [guildId, nation.name, nation.tag, nation.capacity, position],
+          );
+        }
+      }
+      this.db.execute("UPDATE registration_settings SET roster_initialized = 1 WHERE guild_id = ?", [guildId]);
+    });
+  }
   async open_apply(interaction) {
-    let labels, nations, row;
-    const gid = interaction.guild_id || 0;
+    let labels;
+    const gid = interaction.guild_id;
     const cfg = await this.settings(gid);
-    if (!hasValue(cfg["is_open"])) {
-      throw new RegError(await this.t(gid, "closed_msg"));
-    }
-    if (hasValue(await this._approved(gid, interaction.user.id))) {
-      row = await this._approved(gid, interaction.user.id);
-      throw new RegError(
-        await this.t(gid, "already_registered_msg", { nation: row["nation"] }),
-      );
-    }
-    if (hasValue(await this._pending(gid, interaction.user.id))) {
-      throw new RegError(await this.t(gid, "already_pending_msg"));
-    }
-    nations = await this.nations(gid, { enabled_only: true });
-    nations = [...iterable(nations)].filter(
-      (n) => n["capacity"] <= 0 || n["used"] < n["capacity"],
+    if (!cfg.is_open) throw new RegError(await this.t(gid, "closed_msg"));
+    const approved = await this._approved(gid, interaction.user.id);
+    if (approved) throw new RegError(await this.t(gid, "already_registered_msg", { nation: approved.nation }));
+    if (await this._pending(gid, interaction.user.id)) throw new RegError(await this.t(gid, "already_pending_msg"));
+    this.initializeRoster(gid);
+    const nations = (await this.nations(gid, { enabled_only: true })).filter(
+      (nation) => nation.capacity === 0 || nation.used < nation.capacity,
     );
-    if (!hasValue(nations)) {
-      throw new RegError(await this.t(gid, "no_nations_msg"));
-    }
+    if (!nations.length) throw new RegError(await this.t(gid, "no_nations_msg"));
     labels = await (async () => {
       const _results8 = {};
       for (const k of [
@@ -681,89 +719,66 @@ export class Registration extends commands.GroupCog {
     );
     await interaction.response.send_message({ view, ephemeral: true });
   }
-  async submit(interaction, choices) {
-    let req_id, row;
-    const gid = interaction.guild_id || 0;
+  async submit(interaction, choices, note = "") {
+    const gid = interaction.guild_id;
     const uid = interaction.user.id;
-    if (hasValue(await this._approved(gid, uid))) {
-      throw new RegError(
-        await this.t(gid, "already_registered_msg", {
-          nation: (await this._approved(gid, uid))["nation"],
-        }),
-      );
-    }
-    if (hasValue(await this._pending(gid, uid))) {
-      throw new RegError(await this.t(gid, "already_pending_msg"));
-    }
     const cfg = await this.settings(gid);
-    if (lengthOf(choices) > cfg["max_choices"]) {
-      throw new RegError(
-        `You can pick at most ${asText(cfg["max_choices"])} nations.`,
+    if (!cfg.is_open) throw new RegError(await this.t(gid, "closed_msg"));
+    if (!choices.length) throw new RegError(await this.t(gid, "need_first_choice_msg"));
+    if (choices.length > cfg.max_choices) throw new RegError("Too many nation choices.");
+    if (new Set(choices.map(String)).size !== choices.length) throw new RegError(await this.t(gid, "duplicate_msg"));
+    await interaction.response.defer({ ephemeral: true });
+
+    const result = this.db.transaction(() => {
+      const approved = this.db.fetchone(
+        "SELECT n.name FROM registration_requests r LEFT JOIN registration_nations n ON n.id = r.nation_id WHERE r.guild_id = ? AND r.user_id = ? AND r.status = 'approved'",
+        [gid, uid],
       );
-    }
-    const ids = new Set();
-    for (const nid of iterable(choices)) {
-      row = this.db.fetchone(
-        "SELECT id FROM registration_nations WHERE guild_id = ? AND id = ? AND enabled = 1",
-        [gid, nid],
-      );
-      if (row === null) {
-        throw new RegError(await this.t(gid, "unavailable_msg"));
+      if (approved) return { error: "already_registered_msg", values: { nation: approved.name ?? "your nation" } };
+      if (this.db.fetchval("SELECT 1 FROM registration_requests WHERE guild_id = ? AND user_id = ? AND status = 'pending'", [gid, uid])) {
+        return { error: "already_pending_msg" };
       }
-      ids.add(nid);
-    }
-    try {
-      req_id = this.db.execute(
-        "INSERT INTO registration_requests (guild_id, user_id, status, choices, base_name, created_at) VALUES (?, ?, 'pending', ?, ?, ?)",
-        [gid, uid, dumps(choices), interaction.user.display_name, unixTime()],
-      );
-    } catch (error) {
-      if (isInstance(error, SQLiteIntegrityError)) {
-        throw new RegError(await this.t(gid, "already_pending_msg"));
-      } else {
-        throw error;
+      for (const id of choices) {
+        const nation = this.nationUsage(gid, id);
+        if (!nation?.enabled) return { error: "unavailable_msg" };
+        if (nation.capacity > 0 && nation.used >= nation.capacity) return { error: "nation_full_msg", values: { nation: nation.name } };
       }
-    }
-    const msg_id = await this._post_review(
-      interaction.guild,
-      req_id,
-      uid,
-      choices,
-      cfg,
-    );
-    await this.say(interaction, await this.t(gid, "submitted_msg"));
-    await this.bot.events.publish("registration_submitted", gid, {
-      user_id: uid,
-      request_id: req_id,
-      choices,
+      const id = this.db.execute(
+        "INSERT INTO registration_requests (guild_id, user_id, choices, base_name, created_at, application_note, review_sync) VALUES (?, ?, ?, ?, ?, ?, 1)",
+        [gid, uid, dumps(choices), interaction.user.display_name, unixTime(), note.trim().slice(0, 1000)],
+      );
+      return { id };
     });
-    log.info(
-      "Request %s submitted in guild %s (review message %s)",
-      req_id,
-      gid,
-      msg_id,
+    if (result.error) throw new RegError(await this.t(gid, result.error, result.values));
+
+    const thread = await this.reviews.sync(gid, result.id);
+    const text = await this.t(gid, "submitted_msg");
+    await this.say(interaction, thread ? text + "\nDiscussion: <#" + thread + ">." :
+      "Application #" + result.id + " is saved. The bot will retry opening its review thread. Check Registration → Status for updates.");
+    await this.bot.events.publish("registration_submitted", gid, { user_id: uid, request_id: result.id, choices });
+    log.info("Application %s submitted in guild %s (thread %s)", result.id, gid, thread);
+  }
+
+  nationUsage(gid, id) {
+    return this.db.fetchone(
+      "SELECT n.*, (SELECT COUNT(*) FROM registration_requests r WHERE r.guild_id = n.guild_id AND r.nation_id = n.id AND r.status = 'approved') AS used FROM registration_nations n WHERE n.guild_id = ? AND n.id = ?",
+      [gid, id],
     );
   }
+
   async cancel_request(interaction) {
-    const gid = interaction.guild_id || 0;
+    const gid = interaction.guild_id;
     const req = await this._pending(gid, interaction.user.id);
-    if (!hasValue(req)) {
-      throw new RegError(await this.t(gid, "nothing_to_cancel_msg"));
-    }
-    this.db.execute(
-      "UPDATE registration_requests SET status = 'cancelled', decided_at = ? WHERE id = ?",
-      [unixTime(), req["id"]],
-    );
-    await this._close_review(
-      interaction.guild,
-      req,
-      await this.t(gid, "review_cancelled"),
-    );
+    const changed = req && this.db.conn.execute(
+      "UPDATE registration_requests SET status = 'cancelled', decided_at = ?, review_sync = 1 WHERE id = ? AND guild_id = ? AND status = 'pending'",
+      [unixTime(), req.id, gid],
+    ).rowcount;
+    if (!changed) throw new RegError(await this.t(gid, "nothing_to_cancel_msg"));
+    await interaction.response.defer({ ephemeral: true });
+    await this.finishReview(interaction.guild, req, await this.t(gid, "review_cancelled"));
     await this.say(interaction, await this.t(gid, "cancelled_msg"));
-    await this.bot.events.publish("registration_cancelled", gid, {
-      user_id: interaction.user.id,
-      request_id: req["id"],
-    });
+    await this.bot.events.publish("registration_cancelled", gid, { user_id: interaction.user.id, request_id: req.id });
+    log.info("Application %s cancelled in guild %s", req.id, gid);
   }
   async _approved(gid, uid) {
     return this.db.fetchone(
@@ -822,14 +837,8 @@ export class Registration extends commands.GroupCog {
     if (hasValue(live)) {
       children.push(
         new ui.ActionRow(
-          new ReviewButton("a", req_id, {
-            label: await this.t(gid, "approve_button"),
-            emoji: "✅",
-          }),
-          new ReviewButton("d", req_id, {
-            label: await this.t(gid, "deny_button"),
-            emoji: "❌",
-          }),
+          new ReviewButton("a", req_id, await this.t(gid, "approve_button"), "✅"),
+          new ReviewButton("d", req_id, await this.t(gid, "deny_button"), "❌"),
         ),
       );
     }
@@ -838,30 +847,12 @@ export class Registration extends commands.GroupCog {
     view.add_item(theme.container(...children));
     return view;
   }
-  async _post_review(guild, req_id, uid, choices, cfg) {
-    let msg;
-    const ch_id = cfg["review_channel_id"];
-    const channel = hasValue(ch_id) ? guild.get_channel(ch_id) : null;
-    if (!hasValue(isInstance(channel, discord.TextChannel))) {
-      return null;
+  async finishReview(guild, request, statusLine) {
+    if (!request.application_channel_id && request.review_message_id) {
+      await this._close_review(guild, request, statusLine);
     }
-    try {
-      msg = await channel.send({
-        view: await this._review_view(guild.id, req_id, uid, choices),
-      });
-    } catch (error) {
-      if (isInstance(error, discord.HTTPException)) {
-        log.warning("Could not post review message for request %s", req_id);
-        return null;
-      } else {
-        throw error;
-      }
-    }
-    this.db.execute(
-      "UPDATE registration_requests SET review_channel_id = ?, review_message_id = ? WHERE id = ?",
-      [channel.id, msg.id, req_id],
-    );
-    return msg.id;
+    const thread = await this.reviews.sync(request.guild_id, request.id);
+    return Boolean(thread && this.reviews.request(request.guild_id, request.id).application_channel_id);
   }
   async _close_review(guild, req, status_line) {
     let channel, choices;
@@ -881,7 +872,7 @@ export class Registration extends commands.GroupCog {
           req["user_id"],
           choices,
           status_line,
-          { live: false },
+          false,
         ),
       });
     } catch (error) {
@@ -896,92 +887,61 @@ export class Registration extends commands.GroupCog {
     }
   }
   async approve_request(interaction, req_id, nation_id) {
-    let extra, used;
-    const gid = interaction.guild_id || 0;
+    const gid = interaction.guild_id;
     const guild = interaction.guild;
-    const req = this.db.fetchone(
-      "SELECT * FROM registration_requests WHERE id = ? AND guild_id = ?",
-      [req_id, gid],
-    );
-    if (!hasValue(req) || req["status"] !== "pending") {
-      throw new RegError(await this.t(gid, "already_decided_msg"));
-    }
-    const choices = loads(req["choices"]);
-    if (nation_id === null) {
-      nation_id = hasValue(choices) ? choices[0] : null;
-    }
-    const nation = this.db.fetchone(
-      "SELECT * FROM registration_nations WHERE id = ? AND guild_id = ?",
-      [nation_id, gid],
-    );
-    if (nation === null || !hasValue(nation["enabled"])) {
-      throw new RegError(await this.t(gid, "unavailable_msg"));
-    }
-    if (nation["capacity"] > 0) {
-      used = this.db.fetchval(
-        "SELECT COUNT(*) FROM registration_requests WHERE guild_id = ? AND nation_id = ? AND status = 'approved'",
-        [gid, nation_id],
-        0,
+    if (!await this.can_review(interaction.user)) throw new RegError(await this.t(gid, "not_staff_msg"));
+    await interaction.response.defer({ ephemeral: true });
+    const result = this.db.transaction(() => {
+      const req = this.db.fetchone("SELECT * FROM registration_requests WHERE id = ? AND guild_id = ?", [req_id, gid]);
+      if (req?.status !== "pending") return { error: "already_decided_msg" };
+      const previous = this.db.fetchval(
+        "SELECT 1 FROM registration_requests WHERE guild_id = ? AND user_id = ? AND status = 'approved'", [gid, req.user_id],
       );
-      if (used >= nation["capacity"]) {
-        throw new RegError(
-          await this.t(gid, "nation_full_msg", { nation: nation["name"] }),
-        );
+      if (previous) return { error: "already_registered_msg", values: { nation: "another nation" } };
+
+      const choices = nation_id == null ? loads(req.choices) : [nation_id];
+      const candidates = choices.map((id) => this.nationUsage(gid, id)).filter((nation) => nation?.enabled);
+      const nation = candidates.find((candidate) => !candidate.capacity || candidate.used < candidate.capacity);
+      if (!nation) return candidates.length
+        ? { error: "nation_full_msg", values: { nation: candidates[0].name } }
+        : { error: "unavailable_msg" };
+      this.db.execute(
+        "UPDATE registration_requests SET status = 'approved', nation_id = ?, reviewer_id = ?, decided_at = ?, review_sync = 1 WHERE id = ? AND guild_id = ? AND status = 'pending'",
+        [nation.id, interaction.user.id, unixTime(), req_id, gid],
+      );
+      return { req, nation };
+    });
+    if (result.error) throw new RegError(await this.t(gid, result.error, result.values));
+
+    const { req, nation } = result;
+    log.info("Application %s approved in guild %s by %s (nation %s)", req_id, gid, interaction.user.id, nation.id);
+    this.bot.events.publish_nowait("registration_approved", gid, {
+      user_id: req.user_id, request_id: req_id, nation_id: nation.id, nation_name: nation.name,
+      tag: nation.tag, role_id: nation.role_id, reviewer_id: interaction.user.id,
+    });
+    const warnings = await this.memberUpdates.run(String(gid) + ":" + req.user_id, async () => {
+      if ((await this._approved(gid, req.user_id))?.id !== req_id) return [];
+      let member = guild?.get_member?.(req.user_id);
+      if (!member) {
+        try {
+          member = await guild?.fetch_member?.(req.user_id);
+        } catch (error) {
+          if (error.code !== 10007) {
+            log.warning("Could not load applicant %s in guild %s: %s", req.user_id, gid, error.message);
+            return ["the bot could not load the member to assign their role or nickname"];
+          }
+        }
       }
-    }
-    const cur = this.db.conn.execute(
-      "UPDATE registration_requests SET status='approved', nation_id=?, reviewer_id=?, decided_at=? WHERE id=? AND status='pending'",
-      [nation_id, interaction.user.id, unixTime(), req_id],
-    );
-    if (cur.rowcount === 0) {
-      throw new RegError(await this.t(gid, "already_decided_msg"));
-    }
-    const warnings = [];
-    const member = hasValue(guild) ? guild.get_member(req["user_id"]) : null;
-    if (member === null) {
-      warnings.push("the player is no longer in this server");
-    } else {
-      warnings.push(
-        ...(await this._apply_member(
-          guild,
-          member,
-          nation,
-          await this.settings(gid),
-        )),
-      );
-    }
-    const review = await this.t(gid, "review_approved", {
-      nation: nation["name"],
-      reviewer: interaction.user.mention,
+      if (!member) return ["the player is no longer in this server"];
+      return this._apply_member(guild, member, nation, await this.settings(gid));
     });
-    await this._close_review(guild, req, review);
-    await this._dm(
-      req["user_id"],
-      await this.t(gid, "approved_dm", {
-        nation: nation["name"],
-        guild: hasValue(guild) ? guild.name : "",
-      }),
-    );
-    extra = "";
-    for (const w of iterable(warnings)) {
-      extra += "\n" + (await this.t(gid, "role_warning", { problem: w }));
-    }
-    await this.say(
-      interaction,
-      (await this.t(gid, "approved_msg", {
-        user: `<@${asText(req["user_id"])}>`,
-        nation: nation["name"],
-      })) + extra,
-    );
-    await this.bot.events.publish("registration_approved", gid, {
-      user_id: req["user_id"],
-      request_id: req_id,
-      nation_id,
-      nation_name: nation["name"],
-      tag: nation["tag"],
-      role_id: nation["role_id"],
-      reviewer_id: interaction.user.id,
-    });
+    const notified = await this.finishReview(guild, req, await this.t(gid, "review_approved", {
+      nation: nation.name, reviewer: "staff",
+    }));
+    if (!notified) await this._dm(req.user_id, await this.t(gid, "approved_dm", { nation: nation.name, guild: guild?.name ?? "" }));
+    const lines = [await this.t(gid, "approved_msg", { user: "<@" + req.user_id + ">", nation: nation.name })];
+    for (const problem of warnings) lines.push(await this.t(gid, "role_warning", { problem }));
+    await this.say(interaction, lines.join("\n"));
   }
   /** Give the nation role and set the nickname prefix. Returns problems (never raises for permissions). */
   async _apply_member(guild, member, nation, cfg) {
@@ -1061,43 +1021,24 @@ export class Registration extends commands.GroupCog {
     return name;
   }
   async deny_request(interaction, req_id, reason) {
-    const gid = interaction.guild_id || 0;
-    reason = await (async (value) =>
-      hasValue(value) ? value : await this.t(gid, "default_deny_reason"))(
-      reason.trim(),
-    );
-    const req = this.db.fetchone(
-      "SELECT * FROM registration_requests WHERE id = ? AND guild_id = ?",
-      [req_id, gid],
-    );
-    if (!hasValue(req) || req["status"] !== "pending") {
-      throw new RegError(await this.t(gid, "already_decided_msg"));
-    }
-    const cur = this.db.conn.execute(
-      "UPDATE registration_requests SET status='denied', reviewer_id=?, note=?, decided_at=? WHERE id=? AND status='pending'",
-      [interaction.user.id, reason, unixTime(), req_id],
-    );
-    if (cur.rowcount === 0) {
-      throw new RegError(await this.t(gid, "already_decided_msg"));
-    }
-    await this._close_review(
-      interaction.guild,
-      req,
-      await this.t(gid, "review_denied", {
-        reviewer: interaction.user.mention,
-        reason,
-      }),
-    );
-    await this._dm(
-      req["user_id"],
-      await this.t(gid, "denied_dm", { guild: interaction.guild.name, reason }),
-    );
+    const gid = interaction.guild_id;
+    if (!await this.can_review(interaction.user)) throw new RegError(await this.t(gid, "not_staff_msg"));
+    await interaction.response.defer({ ephemeral: true });
+    reason = reason.trim().slice(0, 300) || await this.t(gid, "default_deny_reason");
+    const req = this.db.fetchone("SELECT * FROM registration_requests WHERE id = ? AND guild_id = ?", [req_id, gid]);
+    const changed = req && this.db.conn.execute(
+      "UPDATE registration_requests SET status = 'denied', reviewer_id = ?, note = ?, decided_at = ?, review_sync = 1 WHERE id = ? AND guild_id = ? AND status = 'pending'",
+      [interaction.user.id, reason, unixTime(), req_id, gid],
+    ).rowcount;
+    if (!changed) throw new RegError(await this.t(gid, "already_decided_msg"));
+    log.info("Application %s rejected in guild %s by %s", req_id, gid, interaction.user.id);
+    const notified = await this.finishReview(interaction.guild, req, await this.t(gid, "review_denied", {
+      reviewer: "staff", reason,
+    }));
+    if (!notified) await this._dm(req.user_id, await this.t(gid, "denied_dm", { guild: interaction.guild?.name ?? "", reason }));
     await this.say(interaction, await this.t(gid, "denied_msg"));
     await this.bot.events.publish("registration_denied", gid, {
-      user_id: req["user_id"],
-      request_id: req_id,
-      reviewer_id: interaction.user.id,
-      reason,
+      user_id: req.user_id, request_id: req_id, reviewer_id: interaction.user.id, reason,
     });
   }
   async _dm(user_id, text) {
@@ -1109,17 +1050,14 @@ export class Registration extends commands.GroupCog {
       );
       await user.send({ view: theme.notice_view("Registration", text) });
     } catch (error) {
-      if (isInstance(error, discord.HTTPException)) {
-        log.info("Could not DM user %s", user_id);
-      } else {
-        throw error;
-      }
+      log.info("Could not DM user %s: %s", user_id, error.message);
     }
   }
   /** Undo a player's registration so they can apply again. Removes the nation role. */
   async reset_user(interaction, member) {
     let extra, role;
     const gid = interaction.guild_id || 0;
+    if (!await this.can_review(interaction.user)) throw new RegError(await this.t(gid, "not_staff_msg"));
     const row = await this._approved(gid, member.id);
     if (row === null) {
       throw new RegError(
@@ -1130,38 +1068,29 @@ export class Registration extends commands.GroupCog {
       "SELECT * FROM registration_nations WHERE id = ?",
       [row["nation_id"]],
     );
-    this.db.execute(
-      "UPDATE registration_requests SET status='reset', decided_at=? WHERE id=?",
-      [unixTime(), row["id"]],
-    );
+    const changed = this.db.conn.execute(
+      "UPDATE registration_requests SET status = 'reset', decided_at = ? WHERE id = ? AND guild_id = ? AND status = 'approved'",
+      [unixTime(), row.id, gid],
+    ).rowcount;
+    if (!changed) throw new RegError(await this.t(gid, "already_decided_msg"));
+    this.bot.events.publish_nowait("registration_reset", gid, {
+      user_id: member.id, request_id: row.id, nation_id: row.nation_id, reviewer_id: interaction.user.id,
+    });
+    await interaction.response.defer({ ephemeral: true });
+    log.info("Nation released from application %s in guild %s by %s", row.id, gid, interaction.user.id);
     const problems = [];
-    if (
-      hasValue(nation) &&
-      hasValue(nation["role_id"]) &&
-      hasValue(interaction.guild)
-    ) {
-      role = interaction.guild.get_role(nation["role_id"]);
-      if (
-        hasValue(role) &&
-        contains(member.roles, role) &&
-        role < interaction.guild.me.top_role
-      ) {
-        try {
-          await member.remove_roles(role, { reason: "Registration reset" });
-        } catch (error) {
-          if (isInstance(error, discord.HTTPException)) {
-            problems.push("I couldn't remove the nation role");
-          } else {
-            throw error;
-          }
-        }
+    await this.memberUpdates.run(String(gid) + ":" + member.id, async () => {
+      role = nation?.role_id ? interaction.guild?.get_role(nation.role_id) : null;
+      if (!role || !contains(member.roles, role) || role >= interaction.guild.me.top_role) return;
+      const approved = await this._approved(gid, member.id);
+      const newRoleId = this.db.fetchval("SELECT role_id FROM registration_nations WHERE guild_id = ? AND id = ?", [gid, approved?.nation_id]);
+      if (String(newRoleId) === String(role.id)) return;
+      try {
+        await member.remove_roles(role, { reason: "Registration reset" });
+      } catch (error) {
+        if (!isInstance(error, discord.HTTPException)) throw error;
+        problems.push("I couldn't remove the nation role");
       }
-    }
-    await this.bot.events.publish("registration_reset", gid, {
-      user_id: member.id,
-      request_id: row["id"],
-      nation_id: row["nation_id"],
-      reviewer_id: interaction.user.id,
     });
     extra = "";
     for (const p of iterable(problems)) {
@@ -1207,9 +1136,10 @@ export class Registration extends commands.GroupCog {
     const pending = await this._pending(gid, uid);
     if (hasValue(pending)) {
       names = await this._choice_names(gid, loads(pending["choices"]));
+      const location = pending.application_channel_id && pending.review_channel_id ? "\nDiscussion: <#" + pending.review_channel_id + ">." : "";
       return new PageContent({
         title,
-        body: await this.t(gid, "status_pending", { choices: names }),
+        body: await this.t(gid, "status_pending", { choices: names }) + location,
       });
     }
     const last = this.db.fetchone(
@@ -1228,8 +1158,8 @@ export class Registration extends commands.GroupCog {
   }
   /** Panel `event:registration_apply` buttons publish here with the live interaction. */
   async on_apply_event(event) {
-    const interaction = getValue(event, "interaction");
-    if (interaction === null || hasValue(interaction.response.is_done())) {
+    const interaction = event.get("interaction");
+    if (!interaction || hasValue(interaction.response.is_done())) {
       return;
     }
     await guarded(interaction, () => this.open_apply(interaction));
@@ -1326,10 +1256,11 @@ export class Registration extends commands.GroupCog {
     const gid = interaction.guild_id || 0;
     await this.settings(gid);
     if (review_channel !== null) {
-      this.db.execute(
-        "UPDATE registration_settings SET review_channel_id=? WHERE guild_id=?",
-        [review_channel.id, gid],
-      );
+      const channel = await this.bot.channels.fetch(String(review_channel.id));
+      if (channel?.guildId !== String(gid) || channel.name !== "applications" || channel.type !== 0) {
+        return this.say(interaction, "Choose a text channel named #applications.", { error: true });
+      }
+      this.db.execute("UPDATE registration_settings SET application_channel_id = ? WHERE guild_id = ?", [review_channel.id, gid]);
     }
     if (max_choices !== null) {
       this.db.execute(
@@ -1360,9 +1291,7 @@ export class Registration extends commands.GroupCog {
       );
     }
     const cfg = await this.settings(gid);
-    const channel = hasValue(cfg["review_channel_id"])
-      ? `<#${asText(cfg["review_channel_id"])}>`
-      : "not set";
+    const channel = cfg.application_channel_id ? "<#" + cfg.application_channel_id + ">" : "#applications (created on first submission)";
     await this.say(
       interaction,
       `Review channel: ${asText(channel)}
@@ -1404,69 +1333,57 @@ Nickname format: \`${asText(cfg["prefix_format"])}\``,
     const run = async () => {
       const row = await this.find_nation(interaction.guild_id || 0, nation);
       this.db.execute(
-        "DELETE FROM registration_nations WHERE id = ? AND guild_id = ?",
+        "UPDATE registration_nations SET enabled = 0 WHERE id = ? AND guild_id = ?",
         [row["id"], interaction.guild_id],
       );
-      await this.say(
-        interaction,
-        `Nation **${asText(row["name"])}** removed. Existing approvals keep their record.`,
-      );
+      this.bot.events.publish_nowait("registration_roster_changed", interaction.guild_id);
+      await this.say(interaction, `Nation **${row.name}** removed from future applications. Existing approvals keep their record.`);
     };
     await guarded(interaction, run);
   }
   async nations_upload(interaction, file, mode = null) {
-    const run = async () => {
-      let added, role_id;
-      if (file.size > MAX_UPLOAD_BYTES) {
-        throw new RegError("That file is too large.");
-      }
+    await guarded(interaction, async () => {
+      if (file.size > MAX_UPLOAD_BYTES) throw new RegError("That file is too large.");
       await interaction.response.defer({ ephemeral: true });
-      const gid = interaction.guild_id || 0;
+      const gid = interaction.guild_id;
       const text = (await file.read()).toString("utf8").replace(/^\uFEFF/, "");
       const parsed = parse_nation_file(text, file.filename);
-      const replace = (hasValue(mode) ? mode.value : "replace") === "replace";
-      if (hasValue(replace)) {
-        this.db.execute("DELETE FROM registration_nations WHERE guild_id = ?", [
-          gid,
-        ]);
-      }
-      const existing = await (async () => {
-        const _results22 = new Set();
-        for (const r of iterable(
-          this.db.fetchall(
-            "SELECT name FROM registration_nations WHERE guild_id = ?",
-            [gid],
-          ),
-        )) {
-          _results22.add(r["name"].toLowerCase());
+      const replace = (mode?.value ?? mode ?? "replace") === "replace";
+      const changed = this.db.transaction(() => {
+        const existing = this.db.fetchall("SELECT name, enabled, position FROM registration_nations WHERE guild_id = ?", [gid]);
+        const byName = new Map(existing.map((row) => [row.name.toLowerCase(), row]));
+        const additions = parsed.filter((row) => !byName.get(row.name.toLowerCase())?.enabled);
+        if (!replace && existing.filter((row) => row.enabled).length + additions.length > MAX_NATIONS) {
+          throw new RegError("At most " + MAX_NATIONS + " nations can be enabled.");
         }
-        return _results22;
-      })();
-      added = 0;
-      for (const [pos, n] of enumerate(parsed)) {
-        if (contains(existing, n["name"].toLowerCase())) {
-          continue;
+        const selected = new Set(parsed.map((row) => row.name.toLowerCase()));
+        if (replace) {
+          for (const row of existing) {
+            if (!selected.has(row.name.toLowerCase())) {
+              this.db.execute("UPDATE registration_nations SET enabled = 0 WHERE guild_id = ? AND name = ?", [gid, row.name]);
+            }
+          }
         }
-        role_id = n["role_id"];
-        if (
-          hasValue(role_id) &&
-          (interaction.guild === null ||
-            interaction.guild.get_role(role_id) === null)
-        ) {
-          role_id = null;
+        const basePosition = replace ? 0 : Math.max(-1, ...existing.map((row) => row.position)) + 1;
+        let count = 0;
+        for (const [index, nation] of parsed.entries()) {
+          if (!replace && byName.get(nation.name.toLowerCase())?.enabled) continue;
+          const role = nation.role_id && interaction.guild?.get_role(nation.role_id) ? nation.role_id : null;
+          this.db.execute(
+            "INSERT INTO registration_nations (guild_id, name, tag, capacity, role_id, enabled, position) VALUES (?, ?, ?, ?, ?, 1, ?) " +
+            "ON CONFLICT (guild_id, name) DO UPDATE SET tag = excluded.tag, capacity = excluded.capacity, role_id = excluded.role_id, enabled = 1, position = excluded.position",
+            [gid, nation.name, nation.tag, nation.capacity, role, basePosition + index],
+          );
+          count++;
         }
-        this.db.execute(
-          "INSERT INTO registration_nations (guild_id, name, tag, capacity, role_id, enabled, position) VALUES (?, ?, ?, ?, ?, 1, ?)",
-          [gid, n["name"], n["tag"], n["capacity"], role_id, pos],
-        );
-        added += 1;
-      }
-      await this.say(
-        interaction,
-        `Imported ${asText(added)} nation(s) (${asText(hasValue(replace) ? "replaced" : "added")}). Roles that don't exist in this server were cleared.`,
-      );
-    };
-    await guarded(interaction, run);
+        this.db.execute("INSERT OR IGNORE INTO registration_settings (guild_id) VALUES (?)", [gid]);
+        this.db.execute("UPDATE registration_settings SET roster_initialized = 1 WHERE guild_id = ?", [gid]);
+        return count;
+      });
+      this.bot.events.publish_nowait("registration_roster_changed", gid);
+      log.info("Roster import in guild %s by %s updated %s nations", gid, interaction.user.id, changed);
+      await this.say(interaction, "Imported " + changed + " nation(s). Existing application records and nation IDs were kept.");
+    });
   }
   async text(interaction, key) {
     if (!contains(DEFAULT_TEXTS, key)) {

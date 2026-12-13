@@ -1,6 +1,6 @@
 import { ButtonStyle, escapeMarkdown } from "discord.js";
 import { check_key, import_panel, PanelError } from "../core/panel_engine.js";
-import { NotAuthorized, requireCommandAccess } from "../core/perms.js";
+import { NEUTRAL_ADMIN_ROLE_ID, neutralRoleId, NotAuthorized, requireCommandAccess } from "../core/perms.js";
 import { app_commands, channel } from "../runtime/discord.js";
 import { SessionForm, sessionButton, sessionView } from "./session_ui.js";
 
@@ -26,7 +26,7 @@ const steps = [
   ] },
   { title: "Diplomacy procedures", fields: [
     ...Object.entries(PROCEDURES).map(([key, label]) => ({ key, label })),
-    { key: "admins", label: "Neutral Admins", description: "Selected members will be invited and tagged in private diplomacy discussions.", type: "users", max: 10 },
+    { key: "admins", label: "Additional staff to invite", description: "Staff selected here can join discussions. Notifications go to the Neutral Admin role.", type: "users", max: 10 },
   ] },
   { title: "Trades and roster", fields: [
     { key: "trade", label: "Trade rules" },
@@ -63,7 +63,11 @@ export function sessionPanel(draft) {
       ]),
       page("mechanic-1", "Mechanic 1", draft.mechanic1),
       page("mechanic-2", "Mechanic 2", draft.mechanic2),
-      page("neutral-admins", "Neutral Admins", draft.admins?.map((id) => `<@${id}>`).join("\n")),
+      page("neutral-admins", "Neutral Admins", `<@&${draft.neutralRoleId ?? NEUTRAL_ADMIN_ROLE_ID}> reviews RP requests.`),
+      ...(draft.admins?.length ? [{
+        ...page("diplomacy-reviewers", "Additional staff invitations", draft.admins.map((id) => `<@${id}>`).join("\n")),
+        visible: false,
+      }] : []),
       page("war", "War procedures", "Choose a diplomacy procedure.", procedureButtons),
       ...Object.entries(PROCEDURES).map(([key, title]) => page(key, title, draft[key], [
         actionButton("Open private discussion", `session_${key}`),
@@ -102,7 +106,8 @@ export async function runSessionSetup(interaction, cog) {
       await current.response.defer({ ephemeral: true });
       const target = await cog.textChannel(current, draft.channelId);
       if (!saved) {
-        await import_panel(cog.bot.panels.store, guildId, sessionPanel(draft));
+        const roleId = await neutralRoleId(cog.db, guildId, target.guild?.roles?.cache);
+        await import_panel(cog.bot.panels.store, guildId, sessionPanel({ ...draft, neutralRoleId: roleId }));
         saved = true;
       }
       const message = await cog.bot.panels.post(channel(target, cog.bot.components), current.guild, draft.key);

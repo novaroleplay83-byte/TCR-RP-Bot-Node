@@ -645,7 +645,9 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
     .flatMap(({ components }) => components);
   const navButton = (label) => navigation().find((part) => part.label === label);
   const categoryButton = (key) => navigation().find(({ custom_id }) => custom_id.endsWith(`:${key}:nav_category`));
-  const categoryKeys = () => navigation()
+  const categorySelect = () => navigation().find(({ type }) => type === ComponentType.StringSelect);
+  const navigate = (key, overrides) => categorySelect() ? click(categorySelect(), key, overrides) : click(categoryButton(key), undefined, overrides);
+  const categoryKeys = () => categorySelect()?.options.map(({ value }) => value) ?? navigation()
     .filter(({ custom_id }) => custom_id.endsWith(":nav_category"))
     .map(({ custom_id }) => custom_id.split(":").at(-2));
   const countComponents = (parts) =>
@@ -701,7 +703,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   assert.deepEqual(categoryKeys(), ["home", ...groups.map(({ name }) => name)]);
   bot.components.stop();
   const bannerUrl = "https://cdn.discordapp.com/attachments/1/2/menu-banner.jpg";
-  await click(categoryButton("points"), undefined, {
+  await navigate("points", {
     message: {
       id: String(NEUTRAL_ROLE),
       attachments: [{ name: "menu-banner.jpg", url: bannerUrl }],
@@ -717,7 +719,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   assert.match(menuTitle(), /Admin Panel · Points/);
   let actionCount = 0;
   for (const group of groups) {
-    await click(categoryButton(group.name));
+    await navigate(group.name);
     const rows = actionRows();
     assert.ok(rows.every(({ length }) => length <= 5));
     const buttons = rows.flat();
@@ -731,7 +733,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
       assert.ok(modal.components.every(({ type }) => type === ComponentType.Label));
     }
   }
-  assert.equal(actionCount, 103);
+  assert.equal(actionCount, 109);
 
   await click(categoryButton("server"));
   await click(actionRows().flat().find(({ label }) => label === "Neutral role"));
@@ -800,7 +802,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
     await click(categoryButton(name), undefined, playerInput);
     playerActionCount += actionRows().flat().length;
   }
-  assert.equal(playerActionCount, 25);
+  assert.equal(playerActionCount, 29);
   await click(categoryButton("profile"), undefined, playerInput);
   await click(actionRows().flat().find(({ label }) => label === "Bio"), undefined, playerInput);
   assert.equal(modal.title, "Your profile bio");
@@ -962,6 +964,7 @@ test("RP diplomacy keeps requests private until approval and keeps secret treati
   const profiles = bot.get_cog("Profiles");
   const target = "444444444444444444";
   const moderator = String(NEUTRAL_ROLE);
+  const roleId = "1580491405342671040";
   const threadId = "333333333333333333";
   await import_panel(bot.panels.store, GUILD_ID, sessionPanel({ title: "Winter", key: "winter", admins: [moderator] }));
   const { interaction, replies } = mockInteraction();
@@ -979,7 +982,10 @@ test("RP diplomacy keeps requests private until approval and keeps secret treati
   const parent = {
     guildId: String(GUILD_ID), type: ChannelType.GuildText,
     permissionsFor: () => ({ has: () => true }),
-    guild: { members: { fetch: async () => ({ user: { bot: false } }) } },
+    guild: {
+      members: { fetch: async () => ({ user: { bot: false } }) },
+      roles: { cache: new Collection([[roleId, { members: new Collection([[moderator, {}]]) }]]) },
+    },
     threads: { create: async (options) => {
       requested.push(options);
       return thread;
@@ -998,7 +1004,8 @@ test("RP diplomacy keeps requests private until approval and keeps secret treati
   assert.equal(requested[0].type, ChannelType.PrivateThread);
   assert.equal(requested[0].invitable, false);
   assert.deepEqual(invited, [String(PLAYER), target, moderator]);
-  assert.deepEqual(sent[0].allowedMentions, { parse: [], users: invited, repliedUser: false });
+  assert.match(sent[0].content, /<@&1580491405342671040>/);
+  assert.deepEqual(sent[0].allowedMentions, { parse: [], roles: ["1580491405342671040"], users: [String(PLAYER), target], repliedUser: false });
   assert.match(readText(sent[1].components), /in-game armistice/);
   assert.doesNotMatch(sent[0].content, /armistice/);
   assert.doesNotMatch(replies.at(-1)[0], /armistice/);
@@ -1024,6 +1031,9 @@ test("RP diplomacy keeps requests private until approval and keeps secret treati
   await decision(member(PLAYER, [], true));
   assert.equal((await war.item(GUILD_ID, 1)).status, "pending");
   await decision(member(NEUTRAL_ROLE));
+  assert.equal((await war.item(GUILD_ID, 1)).status, "pending");
+  const reviewer = member(NEUTRAL_ROLE, [{ id: roleId }]);
+  await decision(reviewer);
   assert.equal((await war.item(GUILD_ID, 1)).status, "active");
   assert.deepEqual(announcements, []);
   assert.match(readText(decisions[0].components), /in-game armistice[\s\S]*Approved by/);
@@ -1055,7 +1065,7 @@ test("RP diplomacy keeps requests private until approval and keeps secret treati
   });
   assert.deepEqual(await war.profileEntries(GUILD_ID, PLAYER, outsider), []);
   const publicReview = sent.at(-1).components[0].components.find(({ type }) => type === ComponentType.ActionRow);
-  await decision(member(NEUTRAL_ROLE), publicReview.components[0]);
+  await decision(reviewer, publicReview.components[0]);
   assert.equal(announcements.length, 1);
   assert.match(readText(bot.components.payload(announcements[0]).components), /War escalation[\s\S]*Public escalation reason/);
   assert.match((await war.profileEntries(GUILD_ID, PLAYER, outsider))[0].text, /War escalation #2/);

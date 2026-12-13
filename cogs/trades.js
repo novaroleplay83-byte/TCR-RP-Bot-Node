@@ -29,7 +29,7 @@ import {
 } from "../ui/trades_ui.js";
 import { commands } from "../runtime/discord.js";
 import { discord } from "../runtime/discord.js";
-import { is_admin, is_staff } from "../core/perms.js";
+import { is_admin, is_staff, neutralReviewMention } from "../core/perms.js";
 import { ui } from "../runtime/discord.js";
 
 /**
@@ -520,6 +520,14 @@ export class Trades extends commands.GroupCog {
       });
       await this._cancel_timer(o);
       await this._refresh_message(interaction.guild, updated);
+      const rawGuild = this.bot.guilds.cache.get(String(gid));
+      const { mention, allowedMentions } = await neutralReviewMention(this.db, gid, rawGuild?.roles.cache);
+      try {
+        const channel = interaction.guild.get_channel(o.channel_id) ?? interaction.channel;
+        await channel?.send(`${mention} A large trade is awaiting confirmation in **Admin → Trades**.`, { allowed_mentions: allowedMentions });
+      } catch (error) {
+        log.warning("Could not notify staff of trade %s: %s", o.id, error.message);
+      }
       await notice(interaction, await this.t(gid, "offer_waiting_staff"));
       return;
     }

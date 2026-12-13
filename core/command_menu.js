@@ -38,6 +38,7 @@ function buttonRows(buttons) {
 }
 const CATEGORY_DETAILS = {
   clock: { title: "RP Clock", emoji: "⏱️", summary: "Set the game speed, plan phases and post a live RP progress tracker." },
+  live_map: { title: "Live Map", emoji: "🌐", summary: "Publish the WW3 map and record verified territory, coalition, and diplomacy changes." },
   panels: { title: "Panels", emoji: "📋", summary: "Create and publish panels. Manage their pages and buttons, or import and export panel layouts." },
   server: { title: "Server Settings", emoji: "⚙️", summary: "View the bot's server settings and choose the Neutral Admin role." },
   points: { title: "Points", emoji: "🏆", summary: "Award points, record wins, view player logs, and manage the leaderboard." },
@@ -51,6 +52,7 @@ const CATEGORY_DETAILS = {
   war: { title: "Diplomacy", emoji: "⚔️", summary: "Manage declarations, agreements, and ceasefires, and configure diplomacy channels." },
 };
 const PLAYER_SUMMARIES = {
+  live_map: "View the current WW3 map, legend and previous revisions.",
   points: "View the leaderboard and check your points and wins.",
   profile: "View profiles, edit your bio and visibility, and write diary entries.",
   progress: "See your progress and timeline, or browse public tracks.",
@@ -73,7 +75,7 @@ function actionName(name) {
   if (name === "track_list") return "List tracks";
   const parts = name.split("_");
   const last = parts.at(-1);
-  if (parts.length > 1 && ["add", "edit", "delete", "remove", "set", "move", "publish", "start", "stop", "upload"].includes(last)) {
+  if (parts.length > 1 && ["add", "edit", "delete", "remove", "set", "move", "publish", "start", "stop", "upload", "link"].includes(last)) {
     return labelFor([last, ...parts.slice(0, -1)].join("_"));
   }
   return labelFor(name);
@@ -301,9 +303,20 @@ class CommandMenu {
       name,
       label: actionName(name),
     }));
-    const navigation = buttonRows(categoryButtons);
     const actionComponentCount = actions.length + Math.ceil(actions.length / BUTTONS_PER_ROW);
-    const showBanner = 3 + navigation.length + categoryButtons.length + actionComponentCount <= 40;
+    let navigation = buttonRows(categoryButtons);
+    let navigationCount = navigation.length + categoryButtons.length;
+    if (2 + navigationCount + actionComponentCount > 40) {
+      navigation = [new ui.ActionRow(new ui.Select({
+        custom_id: controlId, placeholder: "Switch category", min_values: 1, max_values: 1,
+        options: keys.map((key) => ({
+          label: key === "home" ? (admin ? "Needs Review" : "My Realm") : CATEGORY_DETAILS[key]?.title ?? labelFor(key),
+          value: key, default: key === category,
+        })),
+      }))];
+      navigationCount = 2;
+    }
+    const showBanner = 3 + navigationCount + actionComponentCount <= 40;
     view.add_item(container(
       ...(showBanner ? [banner(bannerUrl, "A golden celestial compass over violet mountains and clouds")] : []),
       new ui.TextDisplay(
