@@ -1,7 +1,6 @@
 import * as theme from "../core/theme.js";
 import {
   BioModal,
-  DiaryModal,
   ProfileError,
   TextModal,
   guarded,
@@ -26,7 +25,8 @@ import {
   slice,
 } from "../runtime/values.js";
 import { commands } from "../runtime/discord.js";
-import { is_admin } from "../core/perms.js";
+import { is_admin, is_staff } from "../core/perms.js";
+import { DiaryModal, diaryList, diaryPage } from "../ui/diary_ui.js";
 import { ui } from "../runtime/discord.js";
 
 /**
@@ -74,17 +74,18 @@ import { ui } from "../runtime/discord.js";
  *   profiles_diary    (per member: entry, hidden, created_at)
  *   profiles_texts    (wording overrides)
  *
- * Limits: 800-char bio, 1000-char diary entries, 50 diary entries shown, 40 facts per member.
+ * Limits: 800-char bio, 3000-char diaries, 25 diaries per member, 40 facts per member.
  */
 
 export const log = getLogger("tcr.profiles");
 export const NAMESPACE = "profiles";
 export const MAX_FACTS = 40;
-export const MAX_DIARY_SHOWN = 50;
 export const MAX_BIO = 800;
-export const MAX_ENTRY = 1000;
+export const MAX_ENTRY = 3000;
+export const MAX_DIARIES = 25;
 export const MIGRATIONS = [
   "\n    CREATE TABLE profiles_settings (\n        guild_id  INTEGER PRIMARY KEY,\n        auto_fill INTEGER NOT NULL DEFAULT 1\n    );\n    CREATE TABLE profiles_members (\n        guild_id  INTEGER NOT NULL,\n        user_id   INTEGER NOT NULL,\n        bio       TEXT    NOT NULL DEFAULT '',\n        is_public INTEGER NOT NULL DEFAULT 1,\n        PRIMARY KEY (guild_id, user_id)\n    );\n    CREATE TABLE profiles_facts (\n        guild_id   INTEGER NOT NULL,\n        user_id    INTEGER NOT NULL,\n        key        TEXT    NOT NULL,\n        value      TEXT    NOT NULL,\n        hidden     INTEGER NOT NULL DEFAULT 0,\n        source     TEXT    NOT NULL DEFAULT 'manual',\n        updated_at REAL    NOT NULL,\n        PRIMARY KEY (guild_id, user_id, key)\n    );\n    CREATE TABLE profiles_diary (\n        id         INTEGER PRIMARY KEY AUTOINCREMENT,\n        guild_id   INTEGER NOT NULL,\n        user_id    INTEGER NOT NULL,\n        entry      TEXT    NOT NULL,\n        hidden     INTEGER NOT NULL DEFAULT 0,\n        created_at REAL    NOT NULL\n    );\n    CREATE INDEX profiles_diary_user ON profiles_diary (guild_id, user_id, created_at);\n    CREATE TABLE profiles_texts (\n        guild_id INTEGER NOT NULL,\n        key      TEXT    NOT NULL,\n        value    TEXT    NOT NULL,\n        PRIMARY KEY (guild_id, key)\n    );\n    ",
+  "ALTER TABLE profiles_diary ADD COLUMN title TEXT NOT NULL DEFAULT 'Diary'; ALTER TABLE profiles_diary ADD COLUMN updated_at REAL;",
 ];
 export const DEFAULT_TEXTS = {
   profile_title: "Profile: {name}",
@@ -114,6 +115,8 @@ export const DEFAULT_TEXTS = {
   bio_long: "Bios are limited to {max} characters.",
   entry_empty: "A diary entry needs some text.",
   entry_long: "Diary entries are limited to {max} characters.",
+  diary_full: "You can keep up to {max} diaries. Edit an existing one instead.",
+  diary_missing: "That diary is not available.",
 };
 export class Profiles extends commands.GroupCog {
   static commandGroup = {
@@ -146,12 +149,12 @@ export class Profiles extends commands.GroupCog {
     },
     {
       name: "diary_add",
-      description: "Write a diary entry (opens a form)",
+      description: "Create a named diary (opens a form)",
       method: "diary_add",
     },
     {
       name: "diary",
-      description: "Diary entries you may see for a member",
+      description: "Open and edit diaries",
       method: "diary",
       options: [{ name: "member", type: "User", required: false }],
     },
@@ -221,6 +224,7 @@ export class Profiles extends commands.GroupCog {
     ]) {
       this.bot.events.subscribe(name, handler, { owner: this });
     }
+    this.bot.events.subscribe("profile_diary", ({ data }) => this.diary(data.interaction), { owner: this });
   }
   async cog_unload() {
     this.bot.events.unsubscribe_owner(this);
@@ -450,14 +454,15 @@ export class Profiles extends commands.GroupCog {
       hasValue(this.fact_visible(r, owner_id, viewer)),
     );
   }
+  /** Admins and Neutral Admins can read every diary, including private ones. */
   async diary_for(gid, owner_id, viewer) {
     const rows = this.db.fetchall(
-      "SELECT * FROM profiles_diary WHERE guild_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?",
-      [gid, owner_id, MAX_DIARY_SHOWN],
+      "SELECT * FROM profiles_diary WHERE guild_id = ? AND user_id = ? ORDER BY COALESCE(updated_at, created_at) DESC",
+      [gid, owner_id],
     );
-    return [...iterable(rows)].filter((r) =>
-      hasValue(this.entry_visible(r, owner_id, viewer)),
-    );
+    if (String(viewer.id) === String(owner_id) || await is_staff(this.db, viewer)) return rows;
+    const open = await this.profile_visible(gid, owner_id, viewer);
+    return open ? rows.filter((r) => !r.hidden) : [];
   }
   async save_bio(interaction, bio) {
     const gid = interaction.guild_id || 0;
@@ -476,23 +481,48 @@ export class Profiles extends commands.GroupCog {
     });
     await notice(interaction, await this.t(gid, "saved"));
   }
-  async add_diary(interaction, entry, hidden) {
-    const gid = interaction.guild_id || 0;
+  async clean_diary(gid, entry, title) {
     entry = entry.trim();
-    if (!hasValue(entry)) {
-      throw new ProfileError(await this.t(gid, "entry_empty"));
-    }
+    if (!entry) throw new ProfileError(await this.t(gid, "entry_empty"));
     if (lengthOf(entry) > MAX_ENTRY) {
-      throw new ProfileError(
-        await this.t(gid, "entry_long", { max: MAX_ENTRY }),
-      );
+      throw new ProfileError(await this.t(gid, "entry_long", { max: MAX_ENTRY }));
+    }
+    return [entry, title.trim().slice(0, 60) || "Diary"];
+  }
+  async add_diary(interaction, entry, hidden, title = "Diary") {
+    const gid = interaction.guild_id || 0;
+    [entry, title] = await this.clean_diary(gid, entry, title);
+    const total = this.db.fetchval(
+      "SELECT COUNT(*) FROM profiles_diary WHERE guild_id = ? AND user_id = ?",
+      [gid, interaction.user.id],
+    );
+    if (total >= MAX_DIARIES) {
+      throw new ProfileError(await this.t(gid, "diary_full", { max: MAX_DIARIES }));
     }
     await this.member_row(gid, interaction.user.id);
     this.db.execute(
-      "INSERT INTO profiles_diary (guild_id, user_id, entry, hidden, created_at) VALUES (?, ?, ?, ?, ?)",
-      [gid, interaction.user.id, entry, integer(hidden), unixTime()],
+      "INSERT INTO profiles_diary (guild_id, user_id, entry, hidden, created_at, title) VALUES (?, ?, ?, ?, ?, ?)",
+      [gid, interaction.user.id, entry, integer(hidden), unixTime(), title],
     );
     await notice(interaction, await this.t(gid, "saved"));
+  }
+  async update_diary(interaction, id, entry, hidden, title) {
+    const gid = interaction.guild_id || 0;
+    [entry, title] = await this.clean_diary(gid, entry, title);
+    const result = this.db.conn.execute(
+      "UPDATE profiles_diary SET entry = ?, hidden = ?, title = ?, updated_at = ? WHERE id = ? AND guild_id = ? AND user_id = ?",
+      [entry, integer(hidden), title, unixTime(), id, gid, interaction.user.id],
+    );
+    if (!result.rowcount) throw new ProfileError(await this.t(gid, "diary_missing"));
+    await notice(interaction, await this.t(gid, "saved"));
+  }
+  async open_diary(interaction, owner_id, id) {
+    const gid = interaction.guild_id || 0;
+    // Checked again on every click, so a diary made private after listing stays private.
+    const entries = await this.diary_for(gid, owner_id, interaction.user);
+    const entry = entries.find((e) => Number(e.id) === id);
+    if (!entry) throw new ProfileError(await this.t(gid, "diary_missing"));
+    await interaction.response.send_message({ view: diaryPage(this, entry, interaction.user.id), ephemeral: true });
   }
   async profile_view(guild, owner, viewer) {
     const gid = guild.id;
@@ -595,36 +625,14 @@ export class Profiles extends commands.GroupCog {
     await interaction.response.send_modal(new DiaryModal(this));
   }
   async diary(interaction, member = null) {
-    const run = async () => {
-      let tag;
+    await guarded(interaction, async () => {
       const gid = interaction.guild_id || 0;
-      const owner = hasValue(member) ? member : interaction.user;
-      if (
-        !hasValue(await this.profile_visible(gid, owner.id, interaction.user))
-      ) {
-        throw new ProfileError(await this.t(gid, "profile_hidden"));
-      }
+      const owner = member ?? interaction.user;
       const entries = await this.diary_for(gid, owner.id, interaction.user);
-      const lines = [];
-      for (const e of iterable(entries)) {
-        tag = hasValue(e["hidden"])
-          ? ` ${asText(await this.t(gid, "hidden_tag"))}`
-          : "";
-        lines.push(
-          `<t:${asText(integer(e["created_at"]))}:d> ${asText(e["entry"])}${asText(tag)}`,
-        );
-      }
-      const body = await (async (value) =>
-        hasValue(value) ? value : await this.t(gid, "diary_empty"))(
-        [...iterable(lines)].join("\n"),
-      );
-      await notice(
-        interaction,
-        `**${asText(await this.t(gid, "diary_title"))}**
-${asText(body)}`,
-      );
-    };
-    await guarded(interaction, run);
+      const view = diaryList(this, entries.slice(0, MAX_DIARIES), owner.id, interaction.user.id,
+        await this.t(gid, "diary_title"), await this.t(gid, "diary_empty"));
+      await interaction.response.send_message({ view, ephemeral: true });
+    });
   }
   async facts(interaction, member = null) {
     const run = async () => {

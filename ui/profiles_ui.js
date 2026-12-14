@@ -75,36 +75,6 @@ export class BioModal extends ui.Modal {
   }
 }
 
-/** A diary entry. `secret` is a yes/no text field so the form stays simple. */
-export class DiaryModal extends ui.Modal {
-  constructor(cog) {
-    super({ title: "New diary entry" });
-    this.cog = cog;
-    this.entry = new ui.TextInput({
-      label: "Entry",
-      style: discord.TextStyle.paragraph,
-      max_length: 1000,
-    });
-    this.secret = new ui.TextInput({
-      label: "Hidden from others? yes / no",
-      max_length: 3,
-      required: false,
-      default: "no",
-    });
-    this.add_item(this.entry);
-    this.add_item(this.secret);
-  }
-  async on_submit(interaction) {
-    const hidden = contains(
-      ["yes", "y", "true", "1"],
-      this.secret.value.trim().toLowerCase(),
-    );
-    await guarded(interaction, () =>
-      this.cog.add_diary(interaction, this.entry.value, hidden),
-    );
-  }
-}
-
 /** Edit one wording key. Leave empty to restore the default. */
 export class TextModal extends ui.Modal {
   constructor(cog, key, current) {

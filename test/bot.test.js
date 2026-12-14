@@ -890,7 +890,7 @@ test("Create new RP guides staff through setup and posts a persistent player pan
   await click(publish);
   assert.match(reply.content, /Published.*Winter campaign/);
   assert.equal(posted.flags, MessageFlags.IsComponentsV2);
-  assert.equal(buttons(posted.components).length, 11);
+  assert.equal(buttons(posted.components).length, 12);
   assert.equal(bot.db.fetchval("SELECT message_id FROM panel_messages WHERE guild_id = ?", [GUILD_ID]), BigInt(messageId));
   await click(publish);
   assert.match(reply.content, /already.*posted/);

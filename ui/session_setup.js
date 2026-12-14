@@ -54,6 +54,7 @@ export function sessionPanel(draft) {
         pageButton("Trades", "trades"), pageButton("Players and teams", "players"),
         actionButton("World maps", "session_maps"), actionButton("Event timeline", "session_timeline"),
         actionButton("RP progress", "clock_progress"),
+        actionButton("Diary", "profile_diary"),
       ]),
       page("scenario", "RP scenario", draft.scenario),
       page("general", "General rules", draft.general),
