@@ -40,7 +40,7 @@ export function diaryList(cog, entries, ownerId, viewerId, heading, empty) {
       placeholder: "Open a diary",
       min_values: 1,
       max_values: 1,
-      options: entries.map((e) => new ui.SelectOption({
+      options: entries.map((e) => new discord.SelectOption({
         label: e.title.slice(0, 100),
         value: String(e.id),
         description: e.hidden ? "Private" : "Public",

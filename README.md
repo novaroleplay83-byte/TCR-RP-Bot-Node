@@ -127,3 +127,10 @@ npm test
 ```
 
 The suite runs without a Discord token. It checks command definitions, persistent button routing, permissions, SQLite updates, timer recovery, event delivery, and registration forms. To exercise the Discord API and server permissions, follow [the live test checklist](TEST_CHECKLIST.md).
+
+## Nation applications
+
+- Players pick nations from alphabetical lists on a single screen, favourite first.
+- **Approve** opens a private picker. Staff choose any open nation, then confirm.
+- The bot creates a role named after the nation if needed, assigns it, and renames the member to `[Nation] Name` (the short tag is used if that exceeds 32 characters). Reset removes both.
+- The bot needs **Manage Roles** and **Manage Nicknames**, with its role above the members and nation roles. Discord never lets a bot rename the server owner.

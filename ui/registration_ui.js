@@ -1,15 +1,11 @@
 import * as theme from "../core/theme.js";
 import {
   asText,
-  count as lengthOf,
   getLogger,
-  getValue,
   hasValue,
   integer,
   isInstance,
   iterable,
-  largest,
-  range,
   slice,
 } from "../runtime/values.js";
 import { discord } from "../runtime/discord.js";
@@ -19,7 +15,7 @@ import { ui as dui } from "../runtime/discord.js";
  * UI pieces for the registration cog (no cog imports; talks to it via bot.get_cog).
  *
  * The cog must provide: t(guild_id, key, **v), say(interaction, text, error=), can_review(member),
- * submit(interaction, choices), approve_request(interaction, request_id, nation_id),
+ * submit(interaction, choices), approve_request(interaction, request_id, nation_id), open_assign(interaction, request_id),
  * deny_request(interaction, request_id, reason), set_text(interaction, key, value).
  */
 
@@ -69,96 +65,81 @@ export async function _send_error(interaction, text) {
   }
 }
 
-/** Ephemeral form: one select per ranked choice + submit/cancel. Not persistent. */
+/** One dropdown per 25 nations (Discord's limit), split alphabetically so no paging is needed. */
+export function nationSelects(nations, verb, onPick) {
+  const sorted = [...nations].sort((x, y) => x.name.localeCompare(y.name));
+  const rows = [];
+  for (let start = 0; start < sorted.length; start += 25) {
+    const group = sorted.slice(start, start + 25);
+    const span = group.length > 1 ? `${group[0].name} – ${group.at(-1).name}` : group[0].name;
+    rows.push(selectRow(`${verb}: ${span}`, group.map((n) => ({
+      label: slice(n.name, 0, 100),
+      value: asText(n.id),
+      description: slice(n.slots || "", 0, 100) || undefined,
+    })), onPick));
+  }
+  return rows;
+}
+
+function selectRow(placeholder, options, onPick) {
+  const select = new dui.Select({ placeholder: slice(placeholder, 0, 150), min_values: 1, max_values: 1, options });
+  select.callback = (interaction) => onPick(interaction, integer(select.values[0]));
+  return new dui.ActionRow(select);
+}
+
+/** Ephemeral form: pick nations one by one, in order of preference. Not persistent. */
 export class ApplyView extends dui.LayoutView {
-  constructor(cog, user_id, nations, max_choices, labels, page = 0, draft = { picks: {}, note: "" }) {
+  constructor(cog, user_id, nations, max_choices, labels, draft = { picks: [], note: "" }, notice = "") {
     super({ timeout: 600 });
-    [this.cog, this.user_id, this.labels] = [cog, user_id, labels];
-    this.draft = draft;
-    this.picks = draft.picks;
-    const pages = Math.ceil(nations.length / 25);
+    Object.assign(this, { cog, user_id, nations, labels, draft });
+    this.max = Math.min(max_choices, nations.length);
+    const chosen = draft.picks.map((id, i) => `${i + 1}. ${nations.find((n) => n.id === id)?.name ?? "?"}`);
     const children = [
-      theme.text(`## ${asText(labels["title"])}`),
-      theme.text(labels["intro"]),
+      theme.text(`## ${asText(labels.title)}`),
+      theme.text(labels.intro),
       theme.separator(),
+      theme.text(`**Your choices (${chosen.length}/${this.max})**\n${chosen.join("\n") || "Nothing picked yet."}`),
     ];
-    if (pages > 1) {
-      const names = Object.keys(this.picks).map((rank) => {
-        const nation = nations.find(({ id }) => id === this.picks[rank]);
-        return nation ? `${rank}. ${nation.name}` : null;
-      }).filter(Boolean);
-      children.push(theme.text(`Page ${page + 1} of ${pages}${names.length ? `\n${names.join("\n")}` : ""}`));
-    }
-    const options = nations.slice(page * 25, (page + 1) * 25).map(
-      (n) => ({
-          label: slice(n["name"], 0, 100),
-          value: asText(n["id"]),
-          description: slice(n["slots"] || "", 0, 100) || undefined,
+    if (notice) children.push(theme.text(notice));
+    children.push(...nationSelects(nations, "Add", async (interaction, id) => {
+      let problem = "";
+      if (draft.picks.includes(id)) problem = "You already picked that nation.";
+      else if (draft.picks.length >= this.max) problem = "Your list is full. Press **Clear choices** to start again.";
+      else draft.picks.push(id);
+      await this._redraw(interaction, problem);
+    }));
+    const button = (label, style, callback) => {
+      const item = new dui.Button({ label, style });
+      item.callback = callback;
+      return item;
+    };
+    children.push(new dui.ActionRow(
+      button(labels.submit, discord.ButtonStyle.success, this._submit.bind(this)),
+      button("Clear choices", discord.ButtonStyle.secondary, async (interaction) => {
+        draft.picks.length = 0;
+        await this._redraw(interaction);
       }),
-    );
-    for (const rank of range(1, Math.min(max_choices, lengthOf(nations)) + 1)) {
-      const sel = new dui.Select({
-        placeholder: slice(
-          labels["placeholder"].replaceAll("{rank}", () => asText(rank)),
-          0,
-          150,
-        ),
-        min_values: 0,
-        max_values: 1,
-        options: options.map((option) => ({ ...option, default: option.value === String(this.picks[rank]) })),
-      });
-      const on_pick = async (interaction) => {
-        this.picks[rank] = hasValue(sel.values) ? integer(sel.values[0]) : null;
-        await interaction.response.defer();
-      };
-      sel.callback = on_pick;
-      children.push(new dui.ActionRow(sel));
-    }
-    const submit = new dui.Button({
-      label: labels["submit"],
-      style: discord.ButtonStyle.success,
-    });
-    const cancel = new dui.Button({
-      label: labels["cancel"],
-      style: discord.ButtonStyle.secondary,
-    });
-    submit.callback = this._submit.bind(this);
-    cancel.callback = this._cancel.bind(this);
-    const note = new dui.Button({ label: "Application note", style: discord.ButtonStyle.secondary });
-    note.callback = (interaction) => interaction.response.send_modal(new ApplicationNoteModal(this.draft));
-    const actions = [submit, cancel, note];
-    const navigation = [["Previous", -1], ["Next", 1]];
-    for (const [label, step] of navigation) {
-      const destination = page + step;
-      if (destination < 0 || destination >= pages) continue;
-      const button = new dui.Button({ label, style: discord.ButtonStyle.primary });
-      button.callback = async (interaction) => {
-        const view = new ApplyView(cog, user_id, nations, max_choices, labels, destination, draft);
-        await interaction.response.edit_message({ view });
-        this.stop();
-      };
-      actions.push(button);
-    }
-    children.push(new dui.ActionRow(...actions));
+      button("Application note", discord.ButtonStyle.secondary,
+        (interaction) => interaction.response.send_modal(new ApplicationNoteModal(draft))),
+      button(labels.cancel, discord.ButtonStyle.secondary, this._cancel.bind(this)),
+    ));
+    this.max_choices = max_choices;
     this.add_item(theme.container(...children));
+  }
+  async _redraw(interaction, notice = "") {
+    const view = new ApplyView(this.cog, this.user_id, this.nations, this.max_choices, this.labels, this.draft, notice);
+    await interaction.response.edit_message({ view });
+    this.stop();
   }
   async interaction_check(interaction) {
     return interaction.user.id === this.user_id;
   }
   async _submit(interaction) {
     const run = async () => {
-      const gid = interaction.guild_id || 0;
-      const ordered = [
-        ...range(1, largest(this.picks, { default: 0 }) + 1),
-      ].map((r) => getValue(this.picks, r));
-      if (!hasValue(ordered) || ordered[0] === null) {
-        throw new RegError(await this.cog.t(gid, "need_first_choice_msg"));
+      if (!this.draft.picks.length) {
+        throw new RegError(await this.cog.t(interaction.guild_id || 0, "need_first_choice_msg"));
       }
-      const choices = [...iterable(ordered)].filter((c) => c !== null);
-      if (lengthOf(new Set(choices)) !== lengthOf(choices)) {
-        throw new RegError(await this.cog.t(gid, "duplicate_msg"));
-      }
-      await this.cog.submit(interaction, choices, this.draft.note);
+      await this.cog.submit(interaction, [...this.draft.picks], this.draft.note);
       this.stop();
     };
     await guarded(interaction, run);
@@ -171,6 +152,40 @@ export class ApplyView extends dui.LayoutView {
     } catch (error) {
       if (!isInstance(error, discord.HTTPException)) throw error;
     }
+  }
+}
+
+/** Shown to staff after Approve: choose which nation the applicant gets, then confirm. */
+export class AssignView extends dui.LayoutView {
+  constructor(cog, staff_id, request_id, ranked, others, selected = null) {
+    super({ timeout: 600 });
+    const picked = [...ranked, ...others].find((n) => n.id === selected);
+    const redraw = async (interaction, id) => {
+      await interaction.response.edit_message({ view: new AssignView(cog, staff_id, request_id, ranked, others, id) });
+      this.stop();
+    };
+    this.staff_id = staff_id;
+    const children = [
+      theme.text(`## Assign a nation · request #${asText(request_id)}`),
+      theme.text(picked ? `Selected: **${picked.name}**` : "Choose the nation to give, then press Confirm."),
+    ];
+    if (ranked.length) {
+      children.push(selectRow("Applicant's choices", ranked.map((n) => ({
+        label: slice(n.name, 0, 100), value: asText(n.id), description: `Choice #${n.rank}`,
+      })), redraw));
+    }
+    if (others.length) children.push(...nationSelects(others, "Other", redraw));
+    const confirm = new dui.Button({ label: "Confirm approval", style: discord.ButtonStyle.success });
+    confirm.callback = (interaction) => guarded(interaction, async () => {
+      if (!picked) throw new RegError("Pick a nation first.");
+      await cog.approve_request(interaction, request_id, picked.id);
+      this.stop();
+    });
+    children.push(new dui.ActionRow(confirm));
+    this.add_item(theme.container(...children));
+  }
+  async interaction_check(interaction) {
+    return interaction.user.id === this.staff_id;
   }
 }
 
@@ -259,7 +274,7 @@ export class ReviewButton extends dui.DynamicItem {
         throw new RegError(await cog.t(gid, "not_staff_msg"));
       }
       if (this.act === "a") {
-        await cog.approve_request(interaction, this.request_id, null);
+        await cog.open_assign(interaction, this.request_id);
       } else {
         await interaction.response.send_modal(
           new DenyModal(

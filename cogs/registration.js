@@ -4,6 +4,7 @@ import { KeyedQueue } from "../core/discord_channels.js";
 import { ApplicationReview } from "../core/application_review.js";
 import {
   ApplyView,
+  AssignView,
   NationModal,
   RegError,
   ReviewButton,
@@ -80,6 +81,19 @@ export const MAX_NATIONS = 250;
 export const MAX_CHOICES = 5;
 export const MAX_UPLOAD_BYTES = 100000;
 export const NICK_LIMIT = 32;
+export const DEFAULT_PREFIX = "[{nation}] {nick}";
+// The old default dropped the player's name ("[FRA] France"); servers still on it get the new one.
+const LEGACY_PREFIX = "[{tag}] {name}";
+export const prefixFormat = (cfg) =>
+  !cfg.prefix_format || cfg.prefix_format === LEGACY_PREFIX ? DEFAULT_PREFIX : cfg.prefix_format;
+
+/** Full nation name if it fits Discord's 32 characters, otherwise the short tag. */
+export function nationNickname(cfg, nation, nick) {
+  const render = (label) =>
+    fmt(prefixFormat(cfg), { tag: nation.tag, name: label, nation: label, nick });
+  const full = render(nation.name);
+  return (full.length <= NICK_LIMIT ? full : render(nation.tag)).slice(0, NICK_LIMIT);
+}
 const WW3_ROSTER = JSON.parse(readFileSync(new URL("../assets/ww3-roster.json", import.meta.url), "utf8"));
 export const MIGRATIONS = [
   "\n    CREATE TABLE registration_settings (\n        guild_id          INTEGER PRIMARY KEY,\n        is_open           INTEGER NOT NULL DEFAULT 1,\n        max_choices       INTEGER NOT NULL DEFAULT 3,\n        review_channel_id INTEGER,\n        prefix_format     TEXT    NOT NULL DEFAULT '[{tag}] {name}'\n    );\n    CREATE TABLE registration_texts (\n        guild_id INTEGER NOT NULL,\n        key      TEXT    NOT NULL,\n        value    TEXT    NOT NULL,\n        PRIMARY KEY (guild_id, key)\n    );\n    CREATE TABLE registration_nations (\n        id       INTEGER PRIMARY KEY AUTOINCREMENT,\n        guild_id INTEGER NOT NULL,\n        name     TEXT    NOT NULL COLLATE NOCASE,\n        tag      TEXT    NOT NULL,\n        capacity INTEGER NOT NULL DEFAULT 0,\n        role_id  INTEGER,\n        enabled  INTEGER NOT NULL DEFAULT 1,\n        position INTEGER NOT NULL DEFAULT 0,\n        UNIQUE (guild_id, name)\n    );\n    CREATE TABLE registration_requests (\n        id                INTEGER PRIMARY KEY AUTOINCREMENT,\n        guild_id          INTEGER NOT NULL,\n        user_id           INTEGER NOT NULL,\n        status            TEXT    NOT NULL DEFAULT 'pending',\n        choices           TEXT    NOT NULL DEFAULT '[]',\n        nation_id         INTEGER,\n        reviewer_id       INTEGER,\n        note              TEXT,\n        review_channel_id INTEGER,\n        review_message_id INTEGER,\n        base_name         TEXT,\n        created_at        REAL    NOT NULL,\n        decided_at        REAL\n    );\n    CREATE UNIQUE INDEX registration_one_pending\n        ON registration_requests (guild_id, user_id) WHERE status = 'pending';\n    CREATE INDEX registration_req_user ON registration_requests (guild_id, user_id);\n    ",
@@ -106,7 +120,7 @@ export const MIGRATIONS = [
 export const DEFAULT_TEXTS = {
   apply_title: "Choose your nation",
   apply_intro:
-    "Pick your nations in order of preference. Staff will assign you one of them.",
+    "Pick nations from the lists below, favourite first. Staff will assign you a nation.",
   rank_placeholder: "Choice #{rank}",
   submit_button: "Submit",
   cancel_button: "Cancel",
@@ -460,6 +474,7 @@ export class Registration extends commands.GroupCog {
     this.db = bot.db;
     this.reviews = new ApplicationReview(this);
     this.memberUpdates = new KeyedQueue();
+    this.roleUpdates = new KeyedQueue();
   }
   async cog_load() {
     this.bot.add_dynamic_items(ReviewButton);
@@ -886,6 +901,23 @@ export class Registration extends commands.GroupCog {
       }
     }
   }
+  /** Approve button: let staff choose which nation to give before anything is decided. */
+  async open_assign(interaction, req_id) {
+    const gid = interaction.guild_id;
+    if (!await this.can_review(interaction.user)) throw new RegError(await this.t(gid, "not_staff_msg"));
+    const req = this.db.fetchone("SELECT * FROM registration_requests WHERE id = ? AND guild_id = ?", [req_id, gid]);
+    if (req?.status !== "pending") throw new RegError(await this.t(gid, "already_decided_msg"));
+    const open = (await this.nations(gid, { enabled_only: true })).filter((n) => !n.capacity || n.used < n.capacity);
+    if (!open.length) throw new RegError(await this.t(gid, "no_nations_msg"));
+    const ranked = loads(req.choices)
+      .map((id, index) => ({ ...open.find((n) => String(n.id) === String(id)), rank: index + 1 }))
+      .filter((n) => n.id !== undefined);
+    const others = open.filter((n) => !ranked.some((r) => r.id === n.id));
+    await interaction.response.send_message({
+      view: new AssignView(this, interaction.user.id, req_id, ranked, others),
+      ephemeral: true,
+    });
+  }
   async approve_request(interaction, req_id, nation_id) {
     const gid = interaction.guild_id;
     const guild = interaction.guild;
@@ -943,82 +975,70 @@ export class Registration extends commands.GroupCog {
     for (const problem of warnings) lines.push(await this.t(gid, "role_warning", { problem }));
     await this.say(interaction, lines.join("\n"));
   }
+  /** The nation's role: the saved one, else a harmless role with the same name, else a new one. */
+  async _nation_role(guild, nationId) {
+    return this.roleUpdates.run(String(guild.id) + ":" + nationId, async () => {
+      const nation = this.nationUsage(guild.id, nationId);
+      const saved = nation.role_id ? guild.get_role(nation.role_id) : null;
+      if (saved) return saved;
+      if (!guild.me.guild_permissions.manage_roles) throw new RegError("I need the Manage Roles permission");
+      const existing = guild.find_role(nation.name);
+      const role = existing && !existing.managed && !existing.elevated && existing < guild.me.top_role
+        ? existing
+        : await guild.create_role({ name: nation.name, reason: "Nation registration" });
+      this.db.execute("UPDATE registration_nations SET role_id = ? WHERE id = ? AND guild_id = ?", [role.id, nationId, guild.id]);
+      return role;
+    });
+  }
   /** Give the nation role and set the nickname prefix. Returns problems (never raises for permissions). */
   async _apply_member(guild, member, nation, cfg) {
-    let base, role;
     const problems = [];
-    if (hasValue(nation["role_id"])) {
-      role = guild.get_role(nation["role_id"]);
-      if (role === null) {
-        problems.push("the nation's role no longer exists");
-      } else if (
-        role >= guild.me.top_role ||
-        !hasValue(guild.me.guild_permissions.manage_roles)
-      ) {
-        problems.push(
-          `I can't give ${asText(role.name)} (it must sit below my highest role and I need Manage Roles)`,
-        );
+    let role = null;
+    try {
+      role = await this._nation_role(guild, nation.id);
+    } catch (error) {
+      if (!isInstance(error, [RegError, discord.HTTPException])) throw error;
+      problems.push(`I couldn't create the ${nation.name} role (check Manage Roles)`);
+    }
+    if (role) {
+      if (role >= guild.me.top_role || !guild.me.guild_permissions.manage_roles) {
+        problems.push(`I can't give ${role.name} (it must sit below my highest role and I need Manage Roles)`);
       } else {
         try {
           await member.add_roles(role, { reason: "Registration approved" });
         } catch (error) {
-          if (isInstance(error, discord.HTTPException)) {
-            problems.push(`giving ${asText(role.name)} failed`);
-          } else {
-            throw error;
-          }
+          if (!isInstance(error, discord.HTTPException)) throw error;
+          problems.push(`giving ${role.name} failed`);
         }
       }
     }
-    base =
-      member.nick === null
-        ? member.display_name
-        : hasValue(member.nick)
-          ? member.nick
-          : member.name;
-    base = await this._strip_prefix(guild.id, base);
-    const new_nick = slice(
-      fmt(cfg["prefix_format"], {
-        tag: nation["tag"],
-        name: nation["name"],
-        nick: base,
-      }),
-      0,
-      NICK_LIMIT,
-    );
-    if (member.id !== guild.owner_id && member.top_role < guild.me.top_role) {
-      try {
-        await member.edit({ nick: new_nick, reason: "Registration approved" });
-      } catch (error) {
-        if (isInstance(error, discord.HTTPException)) {
-          problems.push("I couldn't change the nickname");
-        } else {
-          throw error;
-        }
-      }
-    } else {
-      problems.push(
-        "I can't change this member's nickname (server owner or higher role)",
-      );
-    }
+    const base = this._strip_prefix(guild.id, member);
+    const problem = await this._set_nick(guild, member, nationNickname(cfg, nation, base), "Registration approved");
+    if (problem) problems.push(problem);
     return problems;
   }
-  /** Keep the player's own name when re-approving: remove any previous `[TAG] ` prefix. */
-  async _strip_prefix(guild_id, name) {
-    const prev = this.db.fetchone(
-      "SELECT base_name FROM registration_requests WHERE guild_id = ? AND base_name IS NOT NULL ORDER BY id DESC LIMIT 1",
-      [guild_id],
-    );
-    if (
-      hasValue(prev) &&
-      hasValue(prev["base_name"]) &&
-      hasValue(name.startsWith("["))
-    ) {
-      return ((value) => (hasValue(value) ? value : name))(
-        replacePattern("^\\[[^\\]]{1,12}\\]\\s*", "", name),
-      );
+  async _set_nick(guild, member, nick, reason) {
+    if (member.id === guild.owner_id || !(member.top_role < guild.me.top_role)) {
+      return "I can't change this member's nickname (server owner or higher role)";
     }
-    return name;
+    try {
+      await member.edit({ nick, reason });
+    } catch (error) {
+      if (!isInstance(error, discord.HTTPException)) throw error;
+      return "I couldn't change the nickname (check Manage Nicknames)";
+    }
+    return null;
+  }
+  /** The player's own name, without a nation prefix the bot added earlier. */
+  _strip_prefix(guild_id, member) {
+    const current = member.nick || member.display_name || member.name;
+    const nations = this.db.fetchall("SELECT name, tag FROM registration_nations WHERE guild_id = ?", [guild_id]);
+    const known = new Set(nations.flatMap((n) => [n.name.toLowerCase(), n.tag.toLowerCase()]));
+    const match = current.match(/^\[([^\]]{1,80})\]\s*(.*)$/);
+    if (!match || !known.has(match[1].toLowerCase())) return current;
+    const rest = match[2].trim();
+    // Nicknames from the old format held only the nation name, so fall back to the account name.
+    return rest && !known.has(rest.toLowerCase()) ? rest : member.name;
   }
   async deny_request(interaction, req_id, reason) {
     const gid = interaction.guild_id;
@@ -1080,6 +1100,11 @@ export class Registration extends commands.GroupCog {
     log.info("Nation released from application %s in guild %s by %s", row.id, gid, interaction.user.id);
     const problems = [];
     await this.memberUpdates.run(String(gid) + ":" + member.id, async () => {
+      const own = this._strip_prefix(gid, member);
+      if (own !== (member.nick || member.display_name || member.name) && !(await this._approved(gid, member.id))) {
+        const problem = await this._set_nick(interaction.guild, member, own, "Registration reset");
+        if (problem) problems.push(problem);
+      }
       role = nation?.role_id ? interaction.guild?.get_role(nation.role_id) : null;
       if (!role || !contains(member.roles, role) || role >= interaction.guild.me.top_role) return;
       const approved = await this._approved(gid, member.id);
@@ -1277,11 +1302,12 @@ export class Registration extends commands.GroupCog {
     if (prefix_format !== null) {
       if (
         !contains(prefix_format, "{tag}") &&
-        !contains(prefix_format, "{name}")
+        !contains(prefix_format, "{name}") &&
+        !contains(prefix_format, "{nation}")
       ) {
         return await this.say(
           interaction,
-          "The prefix format must contain `{tag}` or `{name}`.",
+          "The prefix format must contain `{nation}` or `{tag}`. Use `{nick}` for the player's name.",
           { error: true },
         );
       }
@@ -1297,7 +1323,7 @@ export class Registration extends commands.GroupCog {
       `Review channel: ${asText(channel)}
 Max choices: ${asText(cfg["max_choices"])}
 Open: ${asText(hasValue(cfg["is_open"]) ? "yes" : "no")}
-Nickname format: \`${asText(cfg["prefix_format"])}\``,
+Nickname format: \`${prefixFormat(cfg)}\``,
     );
   }
   async nations_cmd(interaction) {

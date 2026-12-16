@@ -449,11 +449,13 @@ test("registration uploads and controls preserve ranked choices", async (t) => {
       cancel: "Cancel",
     },
   );
-  const payload = bot.components.payload({ view: apply, ephemeral: true });
-  const [first, second, actions] = payload.components[0].components.filter(
-    (item) => item.components,
-  );
+  let payload = bot.components.payload({ view: apply, ephemeral: true });
+  const rows = () => payload.components[0].components.filter((item) => item.components);
   const { interaction } = mockInteraction();
+  interaction.user = { id: PLAYER };
+  interaction.response.edit_message = (body) => {
+    payload = bot.components.payload(body);
+  };
 
   const route = (customId, values) =>
     bot.components.route(
@@ -467,9 +469,9 @@ test("registration uploads and controls preserve ranked choices", async (t) => {
       interaction,
       bot.dynamicItems,
     );
-  await route(first.components[0].custom_id, ["2"]);
-  await route(second.components[0].custom_id, ["1"]);
-  await route(actions.components[0].custom_id);
+  await route(rows()[0].components[0].custom_id, ["2"]);
+  await route(rows()[0].components[0].custom_id, ["1"]);
+  await route(rows().at(-1).components[0].custom_id);
   assert.deepEqual(calls, [[2, 1]]);
 });
 

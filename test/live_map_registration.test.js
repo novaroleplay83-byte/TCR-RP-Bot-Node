@@ -152,11 +152,9 @@ test("applications seed and paginate eligible nations, deliver privately, serial
   await bot.events.publish("registration_apply", GUILD, { interaction: apply });
   const firstPage = bot.components.payload(apply.replies.at(-1));
   const rows = firstPage.components[0].components.filter(({ type }) => type === ComponentType.ActionRow);
-  assert.equal(rows[0].components[0].options.length, 25);
-  const next = rows.at(-1).components.find(({ label }) => label === "Next");
-  await bot.components.route({
-    customId: next.custom_id, isModalSubmit: () => false, isMessageComponent: () => true, isStringSelectMenu: () => false,
-  }, interaction(bot, applicant, guild), bot.dynamicItems);
+  // All 64 nations fit on one screen: 25 + 25 + 14, with no page buttons.
+  assert.deepEqual(rows.slice(0, -1).map((row) => row.components[0].options.length), [25, 25, 14]);
+  assert.ok(!rows.at(-1).components.some(({ label }) => label === "Next"));
   assert.equal(bot.db.fetchval("SELECT COUNT(*) FROM registration_nations WHERE guild_id = ?", [GUILD]), 64);
   const usa = bot.db.fetchval("SELECT id FROM registration_nations WHERE name = 'United States' AND guild_id = ?", [GUILD]);
   await Promise.all([

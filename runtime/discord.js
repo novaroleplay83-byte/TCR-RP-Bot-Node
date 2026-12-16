@@ -59,6 +59,19 @@ export function role(raw) {
     id: integer(value.id),
     name: value.name,
     mention: value.toString(),
+    get managed() {
+      return value.managed;
+    },
+    get elevated() {
+      return value.permissions.any([
+        PermissionFlagsBits.Administrator,
+        PermissionFlagsBits.ManageGuild,
+        PermissionFlagsBits.ManageRoles,
+        PermissionFlagsBits.ManageChannels,
+        PermissionFlagsBits.BanMembers,
+        PermissionFlagsBits.KickMembers,
+      ], false);
+    },
     valueOf: () => BigInt(value.position) * (1n << 64n) - BigInt(value.id),
   }));
 }
@@ -137,6 +150,10 @@ export function guild(raw, components) {
       return member(value.members.me, components);
     },
     get_role: (id) => role(value.roles?.cache.get(String(id))),
+    find_role: (name) =>
+      role(value.roles.cache.find((r) => r.name.toLowerCase() === name.toLowerCase())),
+    create_role: async ({ name, reason }) =>
+      role(await value.roles.create({ name, reason, permissions: [] })),
     get_member: (id) => member(value.members.cache.get(String(id)), components),
     fetch_member: async (id) => member(await value.members.fetch(String(id)), components),
     get_channel: (id) =>
