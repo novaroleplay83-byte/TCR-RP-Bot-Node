@@ -865,7 +865,7 @@ export class PanelEngine {
   provider_names() {
     return sorted(this._providers);
   }
-  _compose(panel, { title, body, image_url, buttons, guild, user } = {}) {
+  _compose(panel, { title, body, progress, image_url, buttons, guild, user } = {}) {
     const children = [];
     if (hasValue(panel["banner_url"])) {
       children.push(theme.banner(panel["banner_url"]));
@@ -877,6 +877,9 @@ export class PanelEngine {
     }
     if (hasValue(body)) {
       children.push(theme.text(fill_tokens(body, guild, user)));
+    }
+    if (progress) {
+      children.push(theme.text(progress));
     }
     if (hasValue(image_url)) {
       children.push(theme.banner(image_url));
@@ -923,6 +926,7 @@ export class PanelEngine {
     return this._compose(panel, {
       title: page["title"],
       body: page["body"],
+      progress: page.key === panel.home_page ? this.bot.get_cog("Clock")?.panelProgress(panel) : null,
       image_url: page["image_url"],
       buttons: [...iterable(buttons)],
       guild,
@@ -1059,10 +1063,11 @@ export class PanelEngine {
       "INSERT OR IGNORE INTO panel_messages (guild_id, panel_id, channel_id, message_id) VALUES (?,?,?,?)",
       [guild.id, panel["id"], channel.id, msg.id],
     );
+    await this.bot.events.publish("panel_posted", guild.id, { panelId: panel.id });
     return msg;
   }
   /** Re-render every posted copy of a panel. Returns (updated, dropped). */
-  async refresh(guild, panel_key) {
+  async refresh(guild, panel_key, { dropForbidden = true } = {}) {
     let ch, dropped, msg, updated;
     const panel = await this.store.get_panel(guild.id, panel_key);
     if (!hasValue(panel)) {
@@ -1086,13 +1091,8 @@ export class PanelEngine {
         await msg.edit({ view: await this.build_view(guild, null, panel_key) });
         updated += 1;
       } catch (error) {
-        if (
-          isInstance(error, [
-            discord.NotFound,
-            discord.Forbidden,
-            AttributeError,
-          ])
-        ) {
+        if (isInstance(error, [discord.NotFound, AttributeError]) ||
+          (dropForbidden && isInstance(error, discord.Forbidden))) {
           this.db.execute("DELETE FROM panel_messages WHERE id = ?", [r["id"]]);
           dropped += 1;
         } else if (isInstance(error, discord.HTTPException)) {

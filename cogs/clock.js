@@ -79,6 +79,10 @@ function phaseText(phase, revealedThrough) {
   return [escapeMarkdown(phase.title), [rules(phase), phase.details].filter(Boolean).join("\n")];
 }
 
+function dayProgressBar(time) {
+  return progress_bar(Math.floor(time.dayProgress * 100), 100, PROGRESS_STEPS, { showFraction: false });
+}
+
 class ClockControl {
   static template = /^tcr:clock:(?<action>timeline|map|roster):(?<id>\d+)$/;
 
@@ -147,6 +151,12 @@ export class Clock {
         await data.interaction.response.send_message(error.message, { ephemeral: true });
       }
     }, { owner: this });
+    this.bot.events.subscribe("panel_posted", ({ guild_id, data: { panelId } }) => {
+      const state = this.state(guild_id, panelId);
+      if (state.anchor !== null && state.timer_id === null) {
+        this.db.transaction(() => this.arm(guild_id, panelId));
+      }
+    }, { owner: this });
     for (const event of ["registration_approved", "registration_reset"]) {
       this.bot.events.subscribe(event, ({ guild_id }) => this.refreshGuild(guild_id), { owner: this });
     }
@@ -180,6 +190,23 @@ export class Clock {
 
   phases(guildId, panelId) {
     return this.db.fetchall("SELECT * FROM rp_clock_phases WHERE guild_id = ? AND panel_id = ? ORDER BY day", [guildId, panelId]);
+  }
+
+  hasProgressButton({ id, home_page }) {
+    return this.db.fetchval(
+      "SELECT 1 FROM panel_pages AS page JOIN panel_buttons AS button ON button.page_id = page.id " +
+      "WHERE page.panel_id = ? AND page.key = ? AND page.visible = 1 AND button.visible = 1 " +
+      "AND button.action = 'event' AND button.target = 'clock_progress' LIMIT 1",
+      [id, home_page],
+    ) === 1;
+  }
+
+  panelProgress(entry) {
+    if (!this.hasProgressButton(entry)) return null;
+    const state = this.state(entry.guild_id, entry.id);
+    const time = clockTime(state, now());
+    const status = !state.started ? " · Ready to start" : state.anchor === null ? " · Paused" : "";
+    return `**Day ${time.day} progress** ${dayProgressBar(time)}${status}`;
   }
 
   async configure(interaction, key, speed, minutesPerDay) {
@@ -236,7 +263,11 @@ export class Clock {
   arm(gid, id) {
     const state = this.state(gid, id);
     if (state.timer_id) this.bot.scheduler.cancel(state.timer_id, gid);
-    const posted = this.db.fetchval("SELECT 1 FROM rp_clock_messages WHERE guild_id = ? AND panel_id = ? LIMIT 1", [gid, id]);
+    const posted = this.db.fetchval(
+      "SELECT 1 FROM rp_clock_messages WHERE guild_id = ? AND panel_id = ? " +
+      "UNION ALL SELECT 1 FROM panel_messages WHERE guild_id = ? AND panel_id = ? LIMIT 1",
+      [gid, id, gid, id],
+    );
     const boundary = clockTime(state, now()).nextUpdateAt;
     const timer = posted && boundary !== null
       ? this.bot.scheduler.schedule(gid, NAMESPACE, TICK, { at: boundary + 0.05, payload: { panelId: id } })
@@ -257,7 +288,7 @@ export class Clock {
         this.arm(guild_id, panel_id);
       }
     });
-    const messages = this.db.fetchall("SELECT DISTINCT guild_id, panel_id FROM rp_clock_messages");
+    const messages = this.db.fetchall("SELECT guild_id, panel_id FROM rp_clock_messages UNION SELECT guild_id, panel_id FROM panel_messages");
     for (const { guild_id, panel_id } of messages) await this.refresh(guild_id, panel_id);
   }
 
@@ -282,6 +313,10 @@ export class Clock {
               [gid, panelId, channel_id, message_id]);
           } else console.error("Could not refresh RP tracker", message_id, error.message);
         }
+      }
+      const guild = this.bot.get_guild(gid);
+      if (guild && this.hasProgressButton(entry)) {
+        await this.bot.panels.refresh(guild, entry.key, { dropForbidden: false });
       }
     }).catch((error) => console.error("Could not update RP tracker", panelId, error.message)).finally(() => {
       if (this.refreshing.get(panelId) === next) this.refreshing.delete(panelId);
@@ -385,7 +420,7 @@ export class Clock {
     const status = !state.started ? "Ready to start" : state.anchor === null ? "Paused" : "Running";
     const body = [
       `**Day ${time.day}** · ${status} · ${state.speed}×`,
-      `**Day progress** ${progress_bar(Math.floor(time.dayProgress * 100), 100, PROGRESS_STEPS, { showFraction: false })}`,
+      `**Day progress** ${dayProgressBar(time)}`,
       ...(time.nextDayAt === null ? [] : [`Next day <t:${Math.ceil(time.nextDayAt)}:R>`]),
       `**Players** ${roster.players} · **Teams** ${roster.teams}`,
     ];

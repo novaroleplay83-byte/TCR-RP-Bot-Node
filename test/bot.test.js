@@ -913,6 +913,7 @@ test("Create new RP guides staff through setup and posts a persistent player pan
   await click(publish);
   assert.match(reply.content, /Published.*Winter campaign/);
   assert.equal(posted.flags, MessageFlags.IsComponentsV2);
+  assert.match(readText(posted.components), /Day 1 progress\*\* ▱{10} 0% · Ready to start/);
   assert.equal(buttons(posted.components).length, 12);
   assert.equal(bot.db.fetchval("SELECT message_id FROM panel_messages WHERE guild_id = ?", [GUILD_ID]), BigInt(messageId));
   await click(publish);
@@ -922,6 +923,7 @@ test("Create new RP guides staff through setup and posts a persistent player pan
   const player = { member: undefined, user: { id: String(NEUTRAL_ROLE), username: "Player" } };
   await click(find("RP scenario", posted), player);
   assert.match(readText(reply.components), /northern roads are frozen/);
+  assert.doesNotMatch(readText(reply.components), /Day 1 progress/);
   await click(find("Mechanics", posted), player);
   await click(find("Mechanic 2"), player);
   assert.match(readText(reply.components), /Winter supply costs double/);
@@ -1219,24 +1221,35 @@ test("treaty proposals reach staff and approval preserves visibility", async (t)
 test("the public RP clock preserves elapsed time and keeps future surprises private", async (t) => {
   const bot = await withBot(t);
   const clock = bot.get_cog("Clock");
-  const panelId = await bot.panels.store.create_panel(GUILD_ID, "winter", "Winter campaign");
+  await import_panel(bot.panels.store, GUILD_ID, sessionPanel({ key: "winter", title: "Winter campaign" }));
+  const { id: panelId } = await bot.panels.store.get_panel(GUILD_ID, "winter");
   const staff = mockInteraction(member(PLAYER, [], true));
   const edits = [];
+  const panelPayloads = [];
   const channel = {
     id: 19,
     send: async ({ view }) => {
-      edits.push(bot.components.payload({ view }));
-      return { id: 20, jump_url: "https://discord.com/channels/1/19/20" };
+      const isPanel = panelPayloads.length === 0;
+      const id = isPanel ? 21 : 20;
+      (isPanel ? panelPayloads : edits).push(bot.components.payload({ view }));
+      return { id, jump_url: `https://discord.com/channels/1/19/${id}` };
     },
-    get_partial_message: () => ({ edit: async ({ view }) => edits.push(bot.components.payload({ view })) }),
+    get_partial_message: (id) => ({
+      edit: async ({ view }) => (id === 21 ? panelPayloads : edits).push(bot.components.payload({ view })),
+    }),
   };
   t.mock.method(bot, "get_channel", () => channel);
+  t.mock.method(bot, "get_guild", () => ({ ...guild, get_channel_or_thread: () => channel }));
   await clock.configure(staff.interaction, "winter", 4, 60);
   await clock.setPhase(staff.interaction, "winter", 1, "Opening", "Choose your nation.");
   await clock.setWorld(staff.interaction, "winter", 1, "Summer", { value: "Peace" }, { value: "Closed" });
   await clock.setPhase(staff.interaction, "winter", 3, "Hidden winter invasion", "Secret phase details", true);
   await clock.setTeaser(staff.interaction, "winter", 3, "Cold winds are coming.");
-  bot.db.execute("INSERT INTO panel_messages (guild_id, panel_id, channel_id, message_id) VALUES (?, ?, 19, 21)", [GUILD_ID, panelId]);
+  await clock.start(staff.interaction, "winter");
+  assert.equal(clock.state(GUILD_ID, panelId).timer_id, null);
+  await bot.panels.post(channel, guild, "winter");
+  assert.match(readText(panelPayloads.at(-1).components), /Day 1 progress\*\* ▱{10} 0%/);
+  assert.ok(clock.state(GUILD_ID, panelId).timer_id);
   await clock.start(staff.interaction, "winter");
   assert.equal(bot.db.fetchval("SELECT message_id FROM rp_clock_messages WHERE panel_id = ?", [panelId]), 20);
   const before = readText(edits.at(-1).components);
@@ -1267,6 +1280,7 @@ test("the public RP clock preserves elapsed time and keeps future surprises priv
   bot.db.execute("UPDATE rp_clocks SET anchor = anchor - 450 WHERE panel_id = ?", [panelId]);
   await clock.rollover({ ...timer, payload: { panelId } });
   assert.match(readText(edits.at(-1).components), /Day 1[\s\S]*Day progress.*50%/);
+  assert.match(readText(panelPayloads.at(-1).components), /Day 1 progress\*\* ▰{5}▱{5} 50%/);
   const midpoint = clock.state(GUILD_ID, panelId);
   bot.db.execute("UPDATE rp_clocks SET anchor = anchor - 1400 WHERE panel_id = ?", [panelId]);
   await clock.rollover({ id: midpoint.timer_id, guild_id: GUILD_ID, payload: { panelId } });
@@ -1278,6 +1292,7 @@ test("the public RP clock preserves elapsed time and keeps future surprises priv
   assert.equal(paused.anchor, null);
   assert.equal(paused.timer_id, null);
   assert.equal(clockTime(paused, running.anchor + 10000).day, 3);
+  assert.match(readText(panelPayloads.at(-1).components), /Day 3 progress.*Paused/);
   await clock.configure(staff.interaction, "winter", 2, 60);
   await clock.start(staff.interaction, "winter");
   const resumed = clock.state(GUILD_ID, panelId);
@@ -1287,6 +1302,7 @@ test("the public RP clock preserves elapsed time and keeps future surprises priv
   await clock.restore();
   assert.notEqual(clock.state(GUILD_ID, panelId).timer_id, timerBeforeRestore);
   assert.match(readText(edits.at(-1).components), /Day 3[\s\S]*Hidden winter invasion/);
+  assert.match(readText(panelPayloads.at(-1).components), /Day 3 progress/);
 });
 
 test("diplomacy requests are capped per player, still open without a reachable Neutral Admin, and show the other nation on profiles", async (t) => {
