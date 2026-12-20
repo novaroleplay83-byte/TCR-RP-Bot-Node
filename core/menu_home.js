@@ -66,6 +66,7 @@ export function adminHome(db, guildId) {
       { category: "registration", name: "pending", label: `Applications (${applications})` },
       { category: "trade", name: "review", label: `Trades (${trades})` },
       { category: "war", name: "review", label: `Diplomacy (${diplomacy})` },
+      { category: "profile", name: "participant_diaries", label: "Participant diaries" },
     ],
   };
 }

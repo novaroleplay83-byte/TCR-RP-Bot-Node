@@ -2,14 +2,10 @@ import * as theme from "../core/theme.js";
 import {
   asText,
   contains,
-  count as lengthOf,
   getLogger,
   hasValue,
   isInstance,
-  iterable,
-  repeatOrMultiply,
   slice,
-  splitLimited,
 } from "../runtime/values.js";
 import { discord } from "../runtime/discord.js";
 import { ui } from "../runtime/discord.js";
@@ -70,7 +66,7 @@ export class TrackModal extends ui.Modal {
       default: hasValue(row) ? asText(row["goal"]) : "100",
     });
     this.f_flags = new ui.TextInput({
-      label: "Surprise? yes/no | Public? yes/no | Auto-join? yes/no",
+      label: "Surprise | Public | Auto-join (yes/no)",
       max_length: 60,
       required: false,
       default: hasValue(row)
@@ -119,9 +115,8 @@ export class TextModal extends ui.Modal {
 }
 
 export function parse_flags(raw) {
-  let parts = [...iterable(splitLimited(raw || "", "|"))].map((p) => p.trim());
-  parts += repeatOrMultiply([""], 3 - lengthOf(parts));
-  return [_yes(parts[0], false), _yes(parts[1], true), _yes(parts[2], false)];
+  const [surprise, public_, autoJoin] = (raw ?? "").split("|");
+  return [_yes(surprise, false), _yes(public_, true), _yes(autoJoin, false)];
 }
 
 /** Run an action; ProgressError becomes a private message, anything else is logged. */

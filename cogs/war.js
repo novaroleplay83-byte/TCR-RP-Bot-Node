@@ -190,6 +190,8 @@ export class War extends commands.GroupCog {
         },
       ],
     },
+    { name: "new_request", description: "Open a private RP diplomacy request", method: "newRequest" },
+    { name: "court_martial", description: "Open a private court-martial ticket", method: "courtMartial" },
     {
       name: "wars",
       description: "List approved escalations, declarations and de-escalations",
@@ -374,14 +376,14 @@ export class War extends commands.GroupCog {
     }
   }
 
-  reserveProcedure({ guild_id: gid, channel_id: channelId, user }, { panelId, kind, target, visibility, notes, surprise, reviewers }) {
+  reserveProcedure({ guild_id: gid, channel_id: channelId, user }, { panelId, kind, target, visibility, notes, surprise, reviewers, sourceChannel = channelId }) {
     return this.db.transaction(() => {
       this.checkProcedure(gid, panelId, kind, user.id, BigInt(target), surprise);
       if (this.open_count(gid, user.id) >= MAX_OPEN) throw new WarError(`You already have ${MAX_OPEN} requests awaiting review. Wait for a decision first.`);
       return this.db.execute(
         `INSERT INTO war_items (guild_id, panel_id, source_channel_id, kind, status, visibility, party_a, party_b,
           requester_id, summary, created_at, surprise, reviewer_ids) VALUES (?, ?, ?, ?, 'opening', ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [gid, panelId, channelId, kind, visibility, user.id, BigInt(target), user.id, notes, unixTime(), surprise, JSON.stringify(reviewers)],
+        [gid, panelId, sourceChannel, kind, visibility, user.id, BigInt(target), user.id, notes, unixTime(), surprise, JSON.stringify(reviewers)],
       );
     });
   }
@@ -758,6 +760,12 @@ export class War extends commands.GroupCog {
         terms,
       );
     });
+  }
+  async newRequest(interaction) {
+    await this.bot.get_cog("Session").chooseDiscussionPanel(interaction);
+  }
+  async courtMartial(interaction) {
+    await this.bot.get_cog("Session").chooseDiscussionPanel(interaction, true);
   }
   async approvedItems(gid, viewer, { ownerId, war, limit = 25 } = {}) {
     const params = [gid];

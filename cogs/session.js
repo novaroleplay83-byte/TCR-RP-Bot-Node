@@ -1,16 +1,18 @@
 import { ChannelType, PermissionFlagsBits, escapeMarkdown } from "discord.js";
 import { openPlayerAction } from "../core/command_menu.js";
 import { mapImageFormat, renderMapVideo } from "../core/map_video.js";
+import { MAX_BUTTONS_PER_PAGE } from "../core/panel_engine.js";
 import { is_staff, neutralReviewMention, neutralRoleId, requireCommandAccess } from "../core/perms.js";
 import { banner } from "../core/theme.js";
-import { app_commands, discord, member } from "../runtime/discord.js";
-import { PROCEDURES, runSessionSetup } from "../ui/session_setup.js";
+import { app_commands, discord, member, ui } from "../runtime/discord.js";
+import { COURT_MARTIAL_EVENT, PROCEDURES, runSessionSetup } from "../ui/session_setup.js";
 import { SessionForm, sessionButton, sessionView } from "../ui/session_ui.js";
 import { WarError } from "../ui/war_ui.js";
 import { now } from "../runtime/values.js";
 import { MAX_TERMS } from "./war.js";
 
 export const NAMESPACE = "session";
+const procedureEvents = Object.keys(PROCEDURES).map((key) => `session_${key}`);
 export const MIGRATIONS = [`
   CREATE TABLE session_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -32,11 +34,23 @@ export const MIGRATIONS = [`
     image BLOB NOT NULL
   );
   CREATE INDEX session_maps_order ON session_maps(guild_id, panel_id, position, id);
+`, `
+  INSERT INTO panel_buttons (guild_id, page_id, label, style, action, target, position)
+  SELECT p.guild_id, p.id, 'Court-martial', 'primary', 'event', '${COURT_MARTIAL_EVENT}',
+    COALESCE((SELECT MAX(b.position) FROM panel_buttons b WHERE b.page_id = p.id), 0) + 1
+  FROM panel_pages p WHERE p.key = 'war'
+    AND EXISTS (SELECT 1 FROM panel_pages procedure_page JOIN panel_buttons b ON b.page_id = procedure_page.id
+      WHERE procedure_page.panel_id = p.panel_id AND b.action = 'event'
+        AND b.target IN (${procedureEvents.map((event) => `'${event}'`).join(", ")}))
+    AND NOT EXISTS (SELECT 1 FROM panel_buttons b WHERE b.page_id = p.id AND b.target = '${COURT_MARTIAL_EVENT}')
+    AND (SELECT COUNT(*) FROM panel_buttons b WHERE b.page_id = p.id) < ${MAX_BUTTONS_PER_PAGE};
 `];
 
 const MAX_MAPS = 12;
 const MAX_MAP_BYTES = 5_000_000;
 const PAGE_SIZE = 6;
+const PANEL_PICKER_SIZE = 25;
+const TICKET_MENTIONS_PER_MESSAGE = 50;
 const Failure = app_commands.CheckFailure;
 const panelOption = { name: "panel", type: "String", required: true, autocomplete: "panelKeys", max_length: 32 };
 const titleOption = { name: "title", type: "String", required: true, max_length: 100 };
@@ -99,6 +113,7 @@ export class Session {
       session_live_map: (data) => this.showMaps(data, true),
       session_trade: ({ interaction }) => openPlayerAction(interaction, "trade", "offer"),
       session_my_trades: ({ interaction }) => openPlayerAction(interaction, "trade", "mine"),
+      [COURT_MARTIAL_EVENT]: this.openCourtMartial,
       ...Object.fromEntries(Object.keys(PROCEDURES).map((key) => [`session_${key}`, (event) => this.openDiscussion(event, key)])),
     };
     for (const [name, action] of Object.entries(actions)) {
@@ -308,7 +323,62 @@ export class Session {
     }
   }
 
-  async openDiscussion({ interaction, panel }, procedure) {
+  async chooseDiscussionPanel(interaction, courtMartial = false) {
+    const guildId = interaction.guild_id;
+    const events = courtMartial ? [COURT_MARTIAL_EVENT] : procedureEvents;
+    const panels = this.db.fetchall(`
+      SELECT p.id, p.key, p.title, (
+        SELECT m.channel_id FROM panel_messages m WHERE m.guild_id = p.guild_id AND m.panel_id = p.id
+        ORDER BY (m.channel_id = ?) DESC, m.id DESC LIMIT 1
+      ) AS channel_id FROM panels p WHERE p.guild_id = ?
+        AND EXISTS (SELECT 1 FROM panel_pages page JOIN panel_buttons b ON b.page_id = page.id
+          WHERE page.panel_id = p.id AND page.visible = 1 AND b.visible = 1 AND b.action = 'event'
+            AND b.target IN (${events.map(() => "?").join(", ")}))
+      ORDER BY p.title COLLATE NOCASE, p.id`, [interaction.channel_id, guildId, ...events])
+      .filter(({ channel_id }) => channel_id !== null);
+    if (!panels.length) throw new Failure("There are no published RP panels with this action yet.");
+
+    const open = async (click, { key, title, id, channel_id: sourceChannel }) => {
+      const data = { interaction: click, panel: key, sourceChannel };
+      if (courtMartial) return this.openCourtMartial(data);
+      const available = new Set(this.db.fetchall(`
+        SELECT DISTINCT b.target FROM panel_pages p JOIN panel_buttons b ON b.page_id = p.id
+        WHERE p.panel_id = ? AND p.visible = 1 AND b.visible = 1 AND b.action = 'event'`, [id]).map(({ target }) => target));
+      const buttons = Object.entries(PROCEDURES).filter(([procedure]) => available.has(`session_${procedure}`))
+        .map(([procedure, label]) => sessionButton(label, (current) => this.openDiscussion({ ...data, interaction: current }, procedure)));
+      if (!buttons.length) throw new Failure("This RP panel has no available diplomacy procedures.");
+      await click.response.send_message({
+        view: sessionView("New diplomacy request", `Choose a procedure for **${escapeMarkdown(title || key)}**.`, {
+          rows: [buttons], owner: interaction.user.id,
+        }),
+        ephemeral: true,
+      });
+    };
+    if (panels.length === 1) return open(interaction, panels[0]);
+
+    const pages = Math.ceil(panels.length / PANEL_PICKER_SIZE);
+    const show = async (click, index, edit = false) => {
+      const choices = panels.slice(index * PANEL_PICKER_SIZE, (index + 1) * PANEL_PICKER_SIZE);
+      const select = new ui.Select({
+        placeholder: "Choose an RP panel", min_values: 1, max_values: 1,
+        options: choices.map(({ id, title, key }) => ({ value: String(id), label: (title || key).slice(0, 100), description: key })),
+      });
+      select.callback = async (current, [value]) => {
+        const selected = choices.find(({ id }) => String(id) === value);
+        if (selected) await open(current, selected);
+      };
+      const rows = [[select]];
+      if (pages > 1) rows.push(paging(show, index, pages));
+      const view = sessionView(courtMartial ? "Court-martial" : "New diplomacy request", "Choose the RP for this request.", {
+        rows, owner: interaction.user.id,
+      });
+      if (edit) await click.response.edit_message({ view });
+      else await click.response.send_message({ view, ephemeral: true });
+    };
+    await show(interaction, 0);
+  }
+
+  async openDiscussion({ interaction, panel, sourceChannel = interaction.channel_id }, procedure) {
     await requireCommandAccess(interaction);
     const title = PROCEDURES[procedure];
     const fields = [
@@ -328,8 +398,31 @@ export class Session {
       if (submit.guild_id !== interaction.guild_id || submit.channel_id !== interaction.channel_id) {
         throw new Failure("Open this discussion form from the RP panel channel.");
       }
-      await this.createDiscussion(submit, panel, procedure, values);
+      await this.createDiscussion(submit, panel, procedure, values, sourceChannel);
     }));
+  }
+
+  async openCourtMartial({ interaction, panel, sourceChannel = interaction.channel_id }) {
+    await requireCommandAccess(interaction);
+    const fields = [
+      { key: "notes", label: "Reason for the court-martial", required: true, max: MAX_TERMS },
+      { key: "nations", label: "Additional nations to invite", description: "Enter registered nation names, one per line, to tag their approved players." },
+    ];
+    await interaction.response.send_modal(new SessionForm("Court-martial", fields, async (submit, values) => {
+      if (submit.guild_id !== interaction.guild_id || submit.channel_id !== interaction.channel_id) {
+        throw new Failure("Reopen the court-martial form to submit this ticket.");
+      }
+      await this.createCourtMartial(submit, panel, values, sourceChannel);
+    }));
+  }
+
+  async discussionParent(interaction, channelId) {
+    const parent = await this.textChannel(interaction, channelId);
+    const permissions = parent.permissionsFor(this.bot.user);
+    if (!permissions?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.ManageThreads])) {
+      throw new Failure("The bot needs View Channel, Create Private Threads, Send Messages in Threads, and Manage Threads in the RP panel channel.");
+    }
+    return parent;
   }
 
   async canJoinDiscussion(parent, id) {
@@ -342,7 +435,12 @@ export class Session {
     }
   }
 
-  async discussionReviewers(parent, guildId, configured, players) {
+  async discussionReviewers(parent, guildId, panelId, players) {
+    const adminText = this.db.fetchall(
+      "SELECT body FROM panel_pages WHERE guild_id = ? AND panel_id = ? AND key IN ('neutral-admins', 'diplomacy-reviewers')",
+      [guildId, panelId],
+    ).map(({ body }) => body).join("\n");
+    const configured = [...new Set([...adminText.matchAll(/<@!?(\d{17,20})>/g)].map(([, id]) => id))].slice(0, 10);
     const roles = parent.guild.roles?.cache;
     const role = roles?.get(await neutralRoleId(this.db, guildId, roles));
     if (role && !role.members.size) {
@@ -353,16 +451,45 @@ export class Session {
       }
     }
     const candidates = [...new Set([...configured, ...(role?.members.keys() ?? [])])].filter((id) => !players.includes(id));
-    const access = await Promise.all(candidates.map(async (id) => {
+    const access = await Promise.allSettled(candidates.map(async (id) => {
       if (!await this.canJoinDiscussion(parent, id)) return false;
       if (role?.members.has(id)) return true;
       const candidate = await parent.guild.members.fetch(id);
       return Boolean(candidate.permissions) && await is_staff(this.db, member(candidate, this.bot.components));
     }));
-    return candidates.filter((_, index) => access[index]);
+    return candidates.filter((_, index) => access[index].status === "fulfilled" && access[index].value);
   }
 
-  async createDiscussion(interaction, panel, procedure, { participants, notes, minutes, mode, visibility = "public" }) {
+  async checkDiscussionPlayers(parent, players) {
+    const access = await Promise.all(players.map((id) => this.canJoinDiscussion(parent, id)));
+    const unavailable = players.filter((_, index) => !access[index]);
+    if (unavailable.length) throw new Failure(`These players need access to the RP panel channel and permission to send messages in threads: ${unavailable.map((id) => `<@${id}>`).join(", ")}.`);
+  }
+
+  async inviteDiscussionReviewers(thread, candidates) {
+    const invited = [];
+    for (const id of candidates) {
+      try {
+        await thread.members.add(id);
+        invited.push(id);
+      } catch (error) {
+        console.warn("Could not add an RP reviewer to thread %s: %s", thread.id, error.message);
+      }
+    }
+    return invited;
+  }
+
+  async discardDiscussion(thread) {
+    if (!thread) return;
+    try {
+      await thread.delete("Private discussion setup failed");
+    } catch (error) {
+      console.error("Could not clean up unfinished RP thread", error);
+      throw new Failure(`Discord created <#${thread.id}> but could not finish setup. Ask a moderator to review the thread.`);
+    }
+  }
+
+  async createDiscussion(interaction, panel, procedure, { participants, notes, minutes, mode, visibility = "public" }, sourceChannel = interaction.channel_id) {
     await requireCommandAccess(interaction);
     const title = PROCEDURES[procedure];
     const opener = String(interaction.user.id);
@@ -375,11 +502,6 @@ export class Session {
     const kind = procedure === "declaration" ? "war" : procedure;
     const surprise = procedure === "declaration" && mode === "surprise";
     const panelId = this.panelId(interaction.guild_id, panel);
-    const adminText = this.db.fetchall(
-      "SELECT body FROM panel_pages WHERE guild_id = ? AND panel_id = ? AND key IN ('neutral-admins', 'diplomacy-reviewers')",
-      [interaction.guild_id, panelId],
-    ).map(({ body }) => body).join("\n");
-    const configured = [...new Set([...adminText.matchAll(/<@!?(\d{17,20})>/g)].map(([, id]) => id))].slice(0, 10);
     const war = this.bot.get_cog("War");
     const lock = `${interaction.guild_id}:${opener}`;
     if (this.openingThreads.has(lock)) throw new Failure("Your private discussion is already being opened.");
@@ -388,28 +510,15 @@ export class Session {
     try {
       war.checkProcedure(interaction.guild_id, panelId, kind, interaction.user.id, BigInt(target), surprise);
       await interaction.response.defer({ ephemeral: true });
-      const parent = await this.textChannel(interaction, interaction.channel_id);
-      const permissions = parent.permissionsFor(this.bot.user);
-      if (!permissions?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.ManageThreads])) {
-        throw new Failure("The bot needs View Channel, Create Private Threads, Send Messages in Threads, and Manage Threads here.");
-      }
+      const parent = await this.discussionParent(interaction, sourceChannel);
       const players = [opener, target];
-      const access = await Promise.all(players.map((id) => this.canJoinDiscussion(parent, id)));
-      const unavailable = players.filter((_, index) => !access[index]);
-      if (unavailable.length) throw new Failure(`These players need access to this channel and permission to send messages in threads: ${unavailable.map((id) => `<@${id}>`).join(", ")}.`);
-      const candidates = await this.discussionReviewers(parent, interaction.guild_id, configured, players);
-      itemId = war.reserveProcedure(interaction, { panelId, kind, target, visibility, notes, surprise, reviewers: candidates });
+      await this.checkDiscussionPlayers(parent, players);
+      const candidates = await this.discussionReviewers(parent, interaction.guild_id, panelId, players);
+      itemId = war.reserveProcedure(interaction, { panelId, kind, target, visibility, notes, surprise, reviewers: candidates, sourceChannel });
       thread = await parent.threads.create({ name: `Diplomacy request #${itemId}`, type: ChannelType.PrivateThread, invitable: false });
       for (const id of players) await thread.members.add(id);
       // A Neutral Admin who cannot be added must not block the players: staff can still decide from Admin → Diplomacy.
-      for (const id of candidates) {
-        try {
-          await thread.members.add(id);
-          reviewers.push(id);
-        } catch (error) {
-          console.warn("Could not add a Neutral Admin to RP diplomacy thread %s: %s", thread.id, error.message);
-        }
-      }
+      reviewers = await this.inviteDiscussionReviewers(thread, candidates);
       const { mention, allowedMentions } = await neutralReviewMention(this.db, interaction.guild_id, parent.guild.roles?.cache);
       const item = await war.item(interaction.guild_id, itemId);
       item.cooldown_until = now() + Number(minutes) * 60;
@@ -422,14 +531,7 @@ export class Session {
       war.finishProcedure(item, BigInt(thread.id), BigInt(review.id));
     } catch (error) {
       if (itemId) this.db.execute("DELETE FROM war_items WHERE id = ? AND status = 'opening'", [itemId]);
-      if (thread) {
-        try {
-          await thread.delete("Private discussion setup failed");
-        } catch (cleanupError) {
-          console.error("Could not clean up unfinished RP thread", cleanupError);
-          throw new Failure(`Discord created <#${thread.id}> but could not finish inviting members. Ask a moderator to review the thread.`);
-        }
-      }
+      await this.discardDiscussion(thread);
       if (error instanceof WarError) throw new Failure(error.message);
       if (error instanceof Failure) throw error;
       console.error("RP discussion setup failed", error);
@@ -440,6 +542,61 @@ export class Session {
     }
     await reply(interaction, `Private ${title.toLowerCase()} request #${itemId} opened in <#${thread.id}>. The cooldown has started.` +
       (reviewers.length ? "" : " No Neutral Admin could be added to the thread, so staff will decide it from **Admin → Diplomacy**."));
+  }
+
+  courtNationPlayers(guildId, opener, nations) {
+    const names = [...new Set(nations.split(/\r?\n/).map((name) => name.trim()).filter(Boolean))];
+    const players = new Set([opener]);
+    for (const name of names) {
+      const matches = this.db.fetchall(`
+        SELECT DISTINCT r.user_id FROM registration_nations n JOIN registration_requests r
+          ON r.guild_id = n.guild_id AND r.nation_id = n.id
+        WHERE n.guild_id = ? AND n.name = ? AND r.status = 'approved'`, [guildId, name]);
+      if (!matches.length) throw new Failure(`**${escapeMarkdown(name)}** has no approved players. Use the nation name shown in Players and teams.`);
+      for (const { user_id } of matches) players.add(String(user_id));
+    }
+    return [...players];
+  }
+
+  async createCourtMartial(interaction, panel, { notes, nations = "" }, sourceChannel = interaction.channel_id) {
+    await requireCommandAccess(interaction);
+    if (!notes?.trim() || notes.length > MAX_TERMS) throw new Failure(`Enter a reason of 1 to ${MAX_TERMS} characters.`);
+    const guildId = interaction.guild_id;
+    const opener = String(interaction.user.id);
+    const panelId = this.panelId(guildId, panel);
+    const players = this.courtNationPlayers(guildId, opener, nations);
+    const lock = `${guildId}:${opener}`;
+    if (this.openingThreads.has(lock)) throw new Failure("Your private discussion is already being opened.");
+    this.openingThreads.add(lock);
+    let thread, reviewers;
+    try {
+      await interaction.response.defer({ ephemeral: true });
+      const parent = await this.discussionParent(interaction, sourceChannel);
+      await this.checkDiscussionPlayers(parent, players);
+      const candidates = await this.discussionReviewers(parent, guildId, panelId, players);
+      thread = await parent.threads.create({ name: "Court-martial", type: ChannelType.PrivateThread, invitable: false });
+      for (const id of players) await thread.members.add(id);
+      reviewers = await this.inviteDiscussionReviewers(thread, candidates);
+      const { mention, allowedMentions } = await neutralReviewMention(this.db, guildId, parent.guild.roles?.cache);
+      for (let offset = 0; offset < players.length; offset += TICKET_MENTIONS_PER_MESSAGE) {
+        const users = players.slice(offset, offset + TICKET_MENTIONS_PER_MESSAGE);
+        const tags = users.map((id) => `<@${id}>`).join(" ");
+        await thread.send({
+          content: offset === 0 ? `${mention} ${tags} A **court-martial ticket** has been opened.` : `${tags} Invited to this court-martial ticket.`,
+          allowedMentions: { ...allowedMentions, roles: offset === 0 ? allowedMentions.roles : [], users },
+        });
+      }
+      await thread.send(this.bot.components.payload({ view: sessionView("Court-martial request", notes) }));
+    } catch (error) {
+      await this.discardDiscussion(thread);
+      if (error instanceof Failure) throw error;
+      console.error("Court-martial ticket setup failed", error);
+      throw new Failure("Discord could not open the court-martial ticket. Check the RP panel channel’s thread permissions and try again.");
+    } finally {
+      this.openingThreads.delete(lock);
+    }
+    await reply(interaction, `Court-martial ticket opened in <#${thread.id}>.` +
+      (reviewers.length ? "" : " If a Neutral Admin cannot access it, ask a moderator with Manage Threads to add them."));
   }
 }
 

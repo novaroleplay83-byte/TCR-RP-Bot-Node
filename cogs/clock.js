@@ -1,4 +1,5 @@
 import { Events, escapeMarkdown } from "discord.js";
+import { progress_bar } from "../core/theme.js";
 import { app_commands, ui } from "../runtime/discord.js";
 import { now } from "../runtime/values.js";
 import { sessionButton, sessionView } from "../ui/session_ui.js";
@@ -38,7 +39,8 @@ export const MIGRATIONS = [`
 `];
 
 const TICK = "rollover";
-const PHASES_PER_PAGE = 6;
+const PHASES_PER_PAGE = 5;
+const PROGRESS_STEPS = 10;
 const Failure = app_commands.CheckFailure;
 const panel = { name: "panel", type: "String", required: true, autocomplete: "panelKeys", max_length: 32 };
 const day = { name: "day", type: "Integer", required: true, min_value: 1, max_value: 100_000, description: "First in-game day of the phase" };
@@ -48,10 +50,15 @@ export function clockTime(clock, timestamp) {
   const secondsPerDay = clock.day_minutes * 60 / clock.speed;
   const elapsed = clock.elapsed_days + (clock.anchor === null ? 0 : Math.max(0, timestamp - clock.anchor) / secondsPerDay);
   const inGameDay = Math.floor(elapsed) + 1;
+  const dayProgress = elapsed - (inGameDay - 1);
+  const steps = Math.max(1, Math.min(PROGRESS_STEPS, Math.floor(secondsPerDay / 60)));
+  const nextStep = (Math.floor(dayProgress * steps) + 1) / steps;
   return {
     day: inGameDay,
     elapsed,
-    nextDayAt: clock.anchor === null ? null : timestamp + (inGameDay - elapsed) * secondsPerDay,
+    dayProgress,
+    nextDayAt: clock.anchor === null ? null : timestamp + (1 - dayProgress) * secondsPerDay,
+    nextUpdateAt: clock.anchor === null ? null : timestamp + (nextStep - dayProgress) * secondsPerDay,
   };
 }
 
@@ -132,7 +139,14 @@ export class Clock {
     this.bot.add_dynamic_items(ClockControl);
     this.bot.scheduler.register(NAMESPACE, TICK, this.rollover);
     this.bot.once(Events.ClientReady, this.onReady);
-    this.bot.events.subscribe("clock_progress", ({ data }) => this.openPanel(data.interaction, data.panel), { owner: this });
+    this.bot.events.subscribe("clock_progress", async ({ data }) => {
+      try {
+        await this.openPanel(data.interaction, data.panel);
+      } catch (error) {
+        if (!(error instanceof Failure)) throw error;
+        await data.interaction.response.send_message(error.message, { ephemeral: true });
+      }
+    }, { owner: this });
     for (const event of ["registration_approved", "registration_reset"]) {
       this.bot.events.subscribe(event, ({ guild_id }) => this.refreshGuild(guild_id), { owner: this });
     }
@@ -183,6 +197,7 @@ export class Clock {
     }));
     let message;
     try {
+      await this.refresh(entry.guild_id, entry.id);
       message = await this.ensurePosted(entry);
     } catch (error) {
       console.error("Could not post RP tracker", entry.id, error.message);
@@ -190,7 +205,6 @@ export class Clock {
     const status = message ? `The RP clock is running. [Open the public tracker.](${message})`
       : "The RP clock is running. Use **Admin → RP Clock → Post** to publish its tracker.";
     await interaction.followup.send(status, { ephemeral: true });
-    await this.refresh(entry.guild_id, entry.id);
   }
 
   async pause(interaction, key) {
@@ -223,7 +237,7 @@ export class Clock {
     const state = this.state(gid, id);
     if (state.timer_id) this.bot.scheduler.cancel(state.timer_id, gid);
     const posted = this.db.fetchval("SELECT 1 FROM rp_clock_messages WHERE guild_id = ? AND panel_id = ? LIMIT 1", [gid, id]);
-    const boundary = clockTime(state, now()).nextDayAt;
+    const boundary = clockTime(state, now()).nextUpdateAt;
     const timer = posted && boundary !== null
       ? this.bot.scheduler.schedule(gid, NAMESPACE, TICK, { at: boundary + 0.05, payload: { panelId: id } })
       : null;
@@ -371,6 +385,7 @@ export class Clock {
     const status = !state.started ? "Ready to start" : state.anchor === null ? "Paused" : "Running";
     const body = [
       `**Day ${time.day}** · ${status} · ${state.speed}×`,
+      `**Day progress** ${progress_bar(Math.floor(time.dayProgress * 100), 100, PROGRESS_STEPS, { showFraction: false })}`,
       ...(time.nextDayAt === null ? [] : [`Next day <t:${Math.ceil(time.nextDayAt)}:R>`]),
       `**Players** ${roster.players} · **Teams** ${roster.teams}`,
     ];
@@ -382,6 +397,7 @@ export class Clock {
       const [title, details] = phaseText(next, visibleDay);
       body.push(`\n### Next · Day ${next.day} · ${title}`, details);
     }
+    if (!phases.length) body.push("No phases have been scheduled yet.");
     const buttons = [["timeline", "Full timeline"], ["map", "Live map"], ["roster", "Players and teams"]]
       .map(([action, label]) => new ui.Button({ label, custom_id: `tcr:clock:${action}:${entry.id}` }));
     return sessionView(`${escapeMarkdown(entry.title || entry.key)} · RP progress`, body.filter(Boolean).join("\n"), { rows: [buttons] });

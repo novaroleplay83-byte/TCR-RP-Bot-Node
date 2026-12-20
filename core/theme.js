@@ -42,12 +42,13 @@ export function footer(text = null) {
 }
 
 /** Return e.g. '▰▰▰▰▰▰▱▱▱▱▱▱ 50%  (5/10)'. */
-export function progress_bar(current, maximum, width = 12) {
+export function progress_bar(current, maximum, width = 12, { showFraction = true } = {}) {
   maximum = largest(integer(maximum), 1);
   current = largest(0, Math.min(integer(current), maximum));
   const filled = round(repeatOrMultiply(width, current) / maximum);
   const pct = round(repeatOrMultiply(100, current) / maximum);
-  return `${asText(repeatOrMultiply(PROGRESS_FULL, filled))}${asText(repeatOrMultiply(PROGRESS_EMPTY, width - filled))} ${asText(pct)}%  (${asText(current)}/${asText(maximum)})`;
+  const bar = PROGRESS_FULL.repeat(filled) + PROGRESS_EMPTY.repeat(width - filled);
+  return `${bar} ${pct}%${showFraction ? `  (${current}/${maximum})` : ""}`;
 }
 
 /** A single-image MediaGallery used as a panel banner. */

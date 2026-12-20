@@ -42,7 +42,7 @@ const CATEGORY_DETAILS = {
   panels: { title: "Panels", emoji: "📋", summary: "Create and publish panels. Manage their pages and buttons, or import and export panel layouts." },
   server: { title: "Server Settings", emoji: "⚙️", summary: "View the bot's server settings and choose the Neutral Admin role." },
   points: { title: "Points", emoji: "🏆", summary: "Award points, record wins, view player logs, and manage the leaderboard." },
-  profile: { title: "Profiles", emoji: "👤", summary: "Manage player profile facts, automatic profile fields, and wording." },
+  profile: { title: "Profiles", emoji: "👤", summary: "Browse participant diaries and manage profile fields and wording." },
   progress: { title: "Progress", emoji: "📈", summary: "Manage progress tracks, adjust player progress, and post progress panels." },
   recap: { title: "Recaps", emoji: "📜", summary: "Manage maps, run recap events, and configure level thresholds." },
   registration: { title: "Registration", emoji: "📝", summary: "Review applications, manage nations and capacity, and configure registration." },
@@ -60,7 +60,7 @@ const PLAYER_SUMMARIES = {
   registration: "Apply for a nation, check your application, or cancel a pending request.",
   rules: "Browse the rules index and read individual sections.",
   trade: "Offer a trade and check or cancel your open offers.",
-  war: "Browse approved wars and treaties. Use **War procedures** on the RP panel to open a request.",
+  war: "Open a diplomacy request or court-martial ticket, or browse approved wars and treaties.",
 };
 
 function labelFor(name) {
@@ -70,6 +70,7 @@ function labelFor(name) {
 
 function actionName(name) {
   if (name === "create_rp") return "Create new RP";
+  if (name === "court_martial") return "Court-martial";
   if (name === "text") return "Edit wording";
   if (name === "texts") return "List wording keys";
   if (name === "track_list") return "List tracks";
@@ -160,13 +161,13 @@ function readActionField(fields, option) {
     const attachment = fields.getUploadedFiles(name)?.first();
     if (attachment) data = { attachment };
   } else if (choices || type === "Boolean") {
-    const [selected] = fields.getStringSelectValues(name);
+    const [selected] = fields.getStringSelectValues(name) ?? [];
     if (selected !== undefined) {
       const value = choices ? choices[Number(selected)]?.value : selected === "true";
       if (value !== undefined) data = { value };
     }
   } else {
-    const input = fields.getTextInputValue(name);
+    const input = fields.getTextInputValue(name) ?? "";
     const trimmed = input.trim();
     if (trimmed) {
       if (type === "Integer" || type === "Number") {
@@ -340,7 +341,7 @@ class CommandMenu {
   async openAction(interaction, group, command) {
     await requireCommandAccess(interaction, command.permission);
     if (!command.options?.length) {
-      const browsing = { registration: ["pending"], trade: ["mine", "cancel", "review", "confirm", "reject"], war: ["review"] };
+      const browsing = { registration: ["pending"], trade: ["mine", "cancel", "review", "confirm", "reject"], war: ["review"], profile: ["participant_diaries"] };
       if ((this.mode === "player" && command.name !== "cancel") || browsing[group.commandGroup.name]?.includes(command.name) || command.name === "create_rp") {
         const guild = this.bot.guilds.cache.get(String(interaction.guild_id));
         await this.bot.runCommand(interaction, group, command, guild, () => undefined);

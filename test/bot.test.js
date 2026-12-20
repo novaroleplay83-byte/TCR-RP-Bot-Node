@@ -498,15 +498,32 @@ test("progress, rules, recap and profile commands render their views", async (t)
     "Journey",
     "Travel",
     "5",
-    "public",
+    "yes | no | yes",
     null,
   );
   const track = await progress.track(GUILD_ID, "journey");
+  assert.deepEqual([track.surprise, track.public, track.auto_join], [1, 0, 1]);
+  await progress.view(interaction, "journey");
+  assert.match(readText(bot.components.payload(replies.at(-1)[0]).components), /0%\s+\(0\/5\)/);
   assert.equal(
     await progress.change_value(guild, track, PLAYER, { delta: 5 }),
     5,
   );
   assert.equal(await progress.value_of(track.id, PLAYER), 5);
+  for (let i = 1; i <= 5; i++) await progress.add_entry(GUILD_ID, track.id, PLAYER, `Event ${i}`, { secret: false });
+  await progress.add_entry(GUILD_ID, track.id, PLAYER, "Staff note", { secret: true });
+  await progress.timeline(interaction, "journey");
+  const timeline = replies.at(-1)[0];
+  assert.equal(timeline.ephemeral, true);
+  assert.match(readText(bot.components.payload(timeline).components), /Event 1[\s\S]*Event 4/);
+  await timeline.view.children[0].children[2].children[0].callback({ ...interaction });
+  const lastPage = readText(bot.components.payload(replies.at(-1)[0]).components);
+  assert.match(lastPage, /Event 5/);
+  assert.doesNotMatch(lastPage, /Staff note/);
+  const profilePage = await profile.profile_view(guild, member(PLAYER + 10n), member());
+  assert.doesNotMatch(readText(bot.components.payload({ view: profilePage }).components), /Facts/);
+  await profile.facts(interaction);
+  assert.match(readText(bot.components.payload(replies.at(-1)[0]).components), /profile fields such as nation, points, wins, and milestones/);
   assert.ok(
     replies.every((args) => bot.components.payload(...args).components?.length),
   );
@@ -662,11 +679,14 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   assert.equal(reply.components[0].type, ComponentType.Container);
   assert.match(menuTitle(), /Needs Review/);
   assert.match(menuTitle(), /all caught up/);
-  assert.deepEqual(actionRows().flat().map(({ label }) => label), ["Create new RP", "Applications (0)", "Trades (0)", "Diplomacy (0)"]);
+  assert.deepEqual(actionRows().flat().map(({ label }) => label), ["Create new RP", "Applications (0)", "Trades (0)", "Diplomacy (0)", "Participant diaries"]);
   assert.equal(headerPart(ComponentType.MediaGallery).items[0].media.url, "attachment://menu-banner.jpg");
   assert.equal(reply.files[0].name, "menu-banner.jpg");
   assert.equal(categoryButton("home").style, ButtonStyle.Primary);
   assert.equal(categoryButton("home").disabled, true);
+  await click(actionRows().flat().find(({ label }) => label === "Participant diaries"));
+  assert.match(readText(reply.components), /No participants have written diaries yet/);
+  await bot.handleInteraction(open);
 
   bot.db.execute(
     "INSERT INTO registration_requests (guild_id, user_id, created_at) VALUES (?, ?, 0)",
@@ -735,7 +755,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
       assert.ok(modal.components.every(({ type }) => type === ComponentType.Label));
     }
   }
-  assert.equal(actionCount, 109);
+  assert.equal(actionCount, 110);
 
   await click(categoryButton("server"));
   await click(actionRows().flat().find(({ label }) => label === "Neutral role"));
@@ -804,7 +824,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
     await click(categoryButton(name), undefined, playerInput);
     playerActionCount += actionRows().flat().length;
   }
-  assert.equal(playerActionCount, 29);
+  assert.equal(playerActionCount, 31);
   await click(categoryButton("profile"), undefined, playerInput);
   await click(actionRows().flat().find(({ label }) => label === "Bio"), undefined, playerInput);
   assert.equal(modal.title, "Your profile bio");
@@ -851,14 +871,15 @@ test("Create new RP guides staff through setup and posts a persistent player pan
   };
   t.mock.method(bot.channels, "fetch", async () => target);
   const base = {
-    guild: rawGuild, guildId: rawGuild.id, user, member: rawMember,
+    guild: rawGuild, guildId: rawGuild.id, channelId, user, member: rawMember,
     isAutocomplete: () => false, isChatInputCommand: () => false,
     isModalSubmit: () => false, isMessageComponent: () => false,
     isStringSelectMenu: () => false,
     reply: (payload) => { reply = payload; },
     editReply: (payload) => { reply = payload; },
+    deferUpdate() { this.deferred = true; },
     deferReply() { this.deferred = true; },
-    showModal: (payload) => { modal = payload; },
+    showModal(payload) { modal = payload; this.replied = true; },
   };
   const buttons = (nodes) => nodes.flatMap((node) =>
     node.type === ComponentType.Button ? [node] : buttons(node.components ?? []));
@@ -909,10 +930,20 @@ test("Create new RP guides staff through setup and posts a persistent player pan
   await click(find("Offer a trade"), player);
   assert.equal(modal.title, "Offer");
   await click(find("War procedures", posted), player);
+  await click(find("Court-martial"), player);
+  assert.equal(modal.title, "Court-martial");
+  assert.equal(modal.components[1].component.custom_id, "nations");
   await click(find("Peace treaty"), player);
   await click(find("Open private discussion"), player);
   assert.equal(modal.title, "Peace treaty");
   assert.equal(modal.components[0].component.type, ComponentType.UserSelect);
+
+  await bot.handleInteraction({ ...base, ...player, isChatInputCommand: () => true, commandName: "rp" });
+  await click(find("Diplomacy"), player);
+  await click(find("New request"), player);
+  assert.match(readText(reply.components), /New diplomacy request.*\n.*Winter campaign/);
+  await click(find("Escalation"), player);
+  assert.equal(modal.title, "Escalation");
 
   const oldScenario = find("RP scenario", posted);
   const buttonId = Number(oldScenario.custom_id.split(":").at(-1));
@@ -1193,7 +1224,10 @@ test("the public RP clock preserves elapsed time and keeps future surprises priv
   const edits = [];
   const channel = {
     id: 19,
-    send: async () => ({ id: 20, jump_url: "https://discord.com/channels/1/19/20" }),
+    send: async ({ view }) => {
+      edits.push(bot.components.payload({ view }));
+      return { id: 20, jump_url: "https://discord.com/channels/1/19/20" };
+    },
     get_partial_message: () => ({ edit: async ({ view }) => edits.push(bot.components.payload({ view })) }),
   };
   t.mock.method(bot, "get_channel", () => channel);
@@ -1207,12 +1241,19 @@ test("the public RP clock preserves elapsed time and keeps future surprises priv
   assert.equal(bot.db.fetchval("SELECT message_id FROM rp_clock_messages WHERE panel_id = ?", [panelId]), 20);
   const before = readText(edits.at(-1).components);
   assert.match(before, /Day 1.*Running.*4×/);
+  assert.match(before, /Day progress.*0%/);
   assert.match(before, /Summer · Peace period · Trades closed/);
   assert.match(before, /Cold winds are coming/);
   assert.doesNotMatch(before, /Hidden winter invasion|Secret phase details/);
 
   const player = mockInteraction(member(NEUTRAL_ROLE));
-  await clock.openControl(player.interaction, panelId, "timeline");
+  player.interaction.client = bot;
+  const timelineButton = edits.at(-1).components[0].components
+    .flatMap((component) => component.components ?? []).find(({ label }) => label === "Full timeline");
+  assert.equal(await bot.components.route({
+    customId: timelineButton.custom_id, component: timelineButton,
+    isModalSubmit: () => false, isMessageComponent: () => true, isStringSelectMenu: () => false,
+  }, player.interaction, bot.dynamicItems), true);
   const timeline = player.replies.at(-1)[0];
   assert.equal(timeline.ephemeral, true);
   const lines = readText(bot.components.payload(timeline).components);
@@ -1221,9 +1262,14 @@ test("the public RP clock preserves elapsed time and keeps future surprises priv
 
   const initial = clock.state(GUILD_ID, panelId);
   assert.equal(clockTime(initial, initial.anchor + 1800).day, 3);
-  const timer = bot.db.fetchone("SELECT id, guild_id FROM timers WHERE id = ?", [initial.timer_id]);
-  bot.db.execute("UPDATE rp_clocks SET anchor = anchor - 1850 WHERE panel_id = ?", [panelId]);
+  const timer = bot.db.fetchone("SELECT id, guild_id, fire_at FROM timers WHERE id = ?", [initial.timer_id]);
+  assert.ok(timer.fire_at < clockTime(initial, initial.anchor).nextDayAt);
+  bot.db.execute("UPDATE rp_clocks SET anchor = anchor - 450 WHERE panel_id = ?", [panelId]);
   await clock.rollover({ ...timer, payload: { panelId } });
+  assert.match(readText(edits.at(-1).components), /Day 1[\s\S]*Day progress.*50%/);
+  const midpoint = clock.state(GUILD_ID, panelId);
+  bot.db.execute("UPDATE rp_clocks SET anchor = anchor - 1400 WHERE panel_id = ?", [panelId]);
+  await clock.rollover({ id: midpoint.timer_id, guild_id: GUILD_ID, payload: { panelId } });
   assert.match(readText(edits.at(-1).components), /Day 3[\s\S]*Hidden winter invasion/);
   const running = clock.state(GUILD_ID, panelId);
   assert.notEqual(running.timer_id, initial.timer_id);
@@ -1285,4 +1331,68 @@ test("diplomacy requests are capped per player, still open without a reachable N
   await assert.rejects(open(member()), /already have 3 requests/);
   await open(member(PLAYER + 5n));
   assert.equal(war.open_count(GUILD_ID, PLAYER), 3);
+});
+
+test("existing RP panels gain a private court-martial ticket button with nation invitations", async (t) => {
+  const bot = await withBot(t);
+  const { db } = bot;
+  await import_panel(bot.panels.store, GUILD_ID, sessionPanel({ title: "Winter", key: "winter" }));
+  const existing = db.fetchval("SELECT id FROM panel_buttons WHERE label = 'Peace treaty'");
+  db.execute("DELETE FROM panel_buttons WHERE target = 'session_court_martial'");
+  db.execute("UPDATE schema_migrations SET version = 1 WHERE namespace = 'session'");
+  db.migrate();
+  assert.equal(db.fetchval("SELECT id FROM panel_buttons WHERE label = 'Peace treaty'"), existing);
+
+  const moderator = "333333333333333334";
+  const judge = "333333333333333335";
+  const secondJudge = "333333333333333336";
+  const otherPlayer = "333333333333333337";
+  const threadId = "333333333333333338";
+  const roleId = String(NEUTRAL_ROLE);
+  await set_neutral_role_id(db, GUILD_ID, NEUTRAL_ROLE);
+  for (const [name, tag, ids] of [["France", "FR", [judge, secondJudge]], ["Canada", "CA", [otherPlayer]]]) {
+    const id = db.execute("INSERT INTO registration_nations (guild_id, name, tag) VALUES (?, ?, ?)", [GUILD_ID, name, tag]);
+    for (const uid of ids) db.execute("INSERT INTO registration_requests (guild_id, user_id, nation_id, status, created_at) VALUES (?, ?, ?, 'approved', 0)", [GUILD_ID, uid, id]);
+  }
+  const invited = [];
+  const sent = [];
+  const created = [];
+  const thread = {
+    id: threadId, members: { add: async (id) => invited.push(id) },
+    send: async (message) => sent.push(message),
+  };
+  const parent = {
+    guildId: String(GUILD_ID), type: ChannelType.GuildText,
+    permissionsFor: () => ({ has: () => true }),
+    guild: {
+      members: { fetch: async () => ({ user: { bot: false } }) },
+      roles: { cache: new Collection([[roleId, { members: new Collection([[moderator, {}]]) }]]) },
+    },
+    threads: { create: async (options) => { created.push(options); return thread; } },
+  };
+  t.mock.method(bot.channels, "fetch", async () => parent);
+  const { interaction, replies } = mockInteraction();
+  interaction.client = bot;
+  let modal;
+  interaction.response.send_modal = async (value) => { modal = value; };
+  const view = await bot.panels.build_view(guild, interaction.user, "winter", "war");
+  const button = bot.components.payload({ view }).components[0].components
+    .flatMap((component) => component.components ?? []).find(({ label }) => label === "Court-martial");
+  await bot.components.route({
+    customId: button.custom_id, component: button,
+    isModalSubmit: () => false, isMessageComponent: () => true, isStringSelectMenu: () => false,
+  }, interaction, bot.dynamicItems);
+  assert.equal(modal.toJSON().title, "Court-martial");
+  const fields = (nations) => ({ getTextInputValue: (key) => key === "nations" ? nations : "Private case details @everyone" });
+  await assert.rejects(modal.on_submit(interaction, fields("Unregistered nation")), /has no approved players/);
+  assert.equal(created.length, 0);
+  await modal.on_submit(interaction, fields("France\nCanada"));
+  assert.deepEqual(created, [{ name: "Court-martial", type: ChannelType.PrivateThread, invitable: false }]);
+  assert.deepEqual(invited, [String(PLAYER), judge, secondJudge, otherPlayer, moderator]);
+  assert.deepEqual(sent[0].allowedMentions, { parse: [], roles: [roleId], users: [String(PLAYER), judge, secondJudge, otherPlayer], repliedUser: false });
+  assert.match(sent[0].content, new RegExp(`<@&${roleId}>`));
+  assert.match(readText(sent[1].components), /Private case details/);
+  assert.deepEqual(sent[1].allowedMentions.parse, []);
+  assert.match(replies.at(-1)[0], new RegExp(`<#${threadId}>`));
+  assert.equal(db.fetchval("SELECT COUNT(*) FROM war_items"), 0);
 });

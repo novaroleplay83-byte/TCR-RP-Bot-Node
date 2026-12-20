@@ -1,4 +1,5 @@
 import * as theme from "../core/theme.js";
+import { DiaryModal, diaryList, diaryPage } from "../ui/diary_ui.js";
 import {
   BioModal,
   ProfileError,
@@ -6,6 +7,7 @@ import {
   guarded,
   notice,
 } from "../ui/profiles_ui.js";
+import { sessionButton, sessionView } from "../ui/session_ui.js";
 
 import {
   IndexError,
@@ -24,10 +26,8 @@ import {
   now as unixTime,
   slice,
 } from "../runtime/values.js";
-import { commands } from "../runtime/discord.js";
-import { is_admin, is_staff } from "../core/perms.js";
-import { DiaryModal, diaryList, diaryPage } from "../ui/diary_ui.js";
-import { ui } from "../runtime/discord.js";
+import { commands, ui } from "../runtime/discord.js";
+import { is_admin, is_staff, requireCommandAccess } from "../core/perms.js";
 
 /**
  * Player profiles: a bio, auto-filled facts from events, and a personal diary. Public or hidden.
@@ -93,6 +93,7 @@ export const DEFAULT_TEXTS = {
   bio_empty: "No bio yet.",
   facts_title: "Facts",
   facts_empty: "No facts yet.",
+  facts_help: "Facts are profile fields such as nation, points, wins, and milestones. The bot fills them from RP activity, and admins can add custom fields.",
   diary_title: "Diary",
   diary_empty: "No diary entries yet.",
   hidden_tag: "(hidden)",
@@ -158,6 +159,7 @@ export class Profiles extends commands.GroupCog {
       method: "diary",
       options: [{ name: "member", type: "User", required: false }],
     },
+    { name: "participant_diaries", description: "Browse public and private diaries by participant", method: "participantDiaries", permission: "staff" },
     {
       name: "facts",
       description: "Facts you may see for a member",
@@ -457,7 +459,7 @@ export class Profiles extends commands.GroupCog {
   /** Admins and Neutral Admins can read every diary, including private ones. */
   async diary_for(gid, owner_id, viewer) {
     const rows = this.db.fetchall(
-      "SELECT * FROM profiles_diary WHERE guild_id = ? AND user_id = ? ORDER BY COALESCE(updated_at, created_at) DESC",
+      "SELECT * FROM profiles_diary WHERE guild_id = ? AND user_id = ? ORDER BY COALESCE(updated_at, created_at) DESC, id DESC",
       [gid, owner_id],
     );
     if (String(viewer.id) === String(owner_id) || await is_staff(this.db, viewer)) return rows;
@@ -520,7 +522,7 @@ export class Profiles extends commands.GroupCog {
     const gid = interaction.guild_id || 0;
     // Checked again on every click, so a diary made private after listing stays private.
     const entries = await this.diary_for(gid, owner_id, interaction.user);
-    const entry = entries.find((e) => Number(e.id) === id);
+    const entry = entries.find((e) => String(e.id) === String(id));
     if (!entry) throw new ProfileError(await this.t(gid, "diary_missing"));
     await interaction.response.send_message({ view: diaryPage(this, entry, interaction.user.id), ephemeral: true });
   }
@@ -554,32 +556,11 @@ export class Profiles extends commands.GroupCog {
       if (diplomacy.length) {
         children.push(theme.text(`**Recent diplomacy**\n${diplomacy.map((entry) => entry.text).join("\n")}`));
       }
-      children.push(
-        theme.text(
-          "**" +
-            (await this.t(gid, "facts_title")) +
-            "**\n" +
-            (await (async (value) =>
-              hasValue(value) ? value : await this.t(gid, "facts_empty"))(
-              [
-                ...iterable(
-                  await (async () => {
-                    const _results5 = [];
-                    for (const f of iterable(facts)) {
-                      _results5.push(
-                        `**${asText(f["key"])}**: ${asText(f["value"])}` +
-                          (hasValue(f["hidden"])
-                            ? ` ${asText(await this.t(gid, "hidden_tag"))}`
-                            : ""),
-                      );
-                    }
-                    return _results5;
-                  })(),
-                ),
-              ].join("\n"),
-            )),
-        ),
-      );
+      if (facts.length) {
+        const hiddenTag = await this.t(gid, "hidden_tag");
+        const lines = facts.map(({ key, value, hidden }) => `**${key}**: ${value}${hidden ? ` ${hiddenTag}` : ""}`);
+        children.push(theme.text(`**${await this.t(gid, "facts_title")}**\n${lines.join("\n")}`));
+      }
     }
     children.push(theme.text(theme.footer()));
     view.add_item(theme.container(...children));
@@ -624,15 +605,62 @@ export class Profiles extends commands.GroupCog {
   async diary_add(interaction) {
     await interaction.response.send_modal(new DiaryModal(this));
   }
-  async diary(interaction, member = null) {
+  async diary(interaction, member = null, heading = null) {
     await guarded(interaction, async () => {
       const gid = interaction.guild_id || 0;
       const owner = member ?? interaction.user;
       const entries = await this.diary_for(gid, owner.id, interaction.user);
-      const view = diaryList(this, entries.slice(0, MAX_DIARIES), owner.id, interaction.user.id,
-        await this.t(gid, "diary_title"), await this.t(gid, "diary_empty"));
+      const view = diaryList(this, entries, owner.id, interaction.user.id,
+        heading ?? await this.t(gid, "diary_title"), await this.t(gid, "diary_empty"));
       await interaction.response.send_message({ view, ephemeral: true });
     });
+  }
+  async participantDiaries(interaction) {
+    const gid = interaction.guild_id;
+    const owner = interaction.user.id;
+    const perPage = 25;
+    const show = async (click, requested = 0) => {
+      await requireCommandAccess(click, "staff");
+      const count = this.db.fetchval("SELECT COUNT(DISTINCT user_id) FROM profiles_diary WHERE guild_id = ?", [gid]);
+      const pages = Math.max(1, Math.ceil(count / perPage));
+      const index = Math.min(requested, pages - 1);
+      const authors = this.db.fetchall(`
+        SELECT d.user_id, d.entries, (
+          SELECT n.name FROM registration_requests r JOIN registration_nations n
+            ON n.guild_id = r.guild_id AND n.id = r.nation_id
+          WHERE r.guild_id = ? AND r.user_id = d.user_id AND r.status = 'approved'
+          ORDER BY r.id DESC LIMIT 1
+        ) AS nation
+        FROM (SELECT user_id, COUNT(*) AS entries FROM profiles_diary WHERE guild_id = ? GROUP BY user_id) d
+        ORDER BY nation COLLATE NOCASE, d.user_id LIMIT ? OFFSET ?`, [gid, gid, perPage, index * perPage]);
+      const rows = [];
+      if (authors.length) {
+        const select = new ui.Select({
+          placeholder: "Choose a participant", min_values: 1, max_values: 1,
+          options: authors.map(({ user_id, nation, entries }) => {
+            const name = click.guild.get_member?.(user_id)?.display_name ?? String(user_id);
+            return { label: [nation, name].filter(Boolean).join(" · ").slice(0, 100), value: String(user_id), description: `${entries} ${entries === 1 ? "diary" : "diaries"}` };
+          }),
+        });
+        select.callback = async (current, [value]) => {
+          await requireCommandAccess(current, "staff");
+          const author = authors.find(({ user_id }) => String(user_id) === value);
+          if (author) await this.diary(current, { id: author.user_id }, `Diaries for <@${author.user_id}>`);
+        };
+        rows.push([select]);
+      }
+      const buttons = [];
+      if (index > 0) buttons.push(sessionButton("Previous", (current) => show(current, index - 1)));
+      if (index + 1 < pages) buttons.push(sessionButton("Next", (current) => show(current, index + 1)));
+      if (buttons.length) rows.push(buttons);
+      const body = authors.length
+        ? authors.map(({ user_id, entries }) => `<@${user_id}> · ${entries} ${entries === 1 ? "diary" : "diaries"}`).join("\n")
+        : "No participants have written diaries yet.";
+      const view = sessionView("Participant diaries", body, { rows, owner });
+      if (click === interaction) await click.response.send_message({ view, ephemeral: true });
+      else await click.response.edit_message({ view });
+    };
+    await show(interaction);
   }
   async facts(interaction, member = null) {
     const run = async () => {
@@ -661,8 +689,7 @@ export class Profiles extends commands.GroupCog {
       );
       await notice(
         interaction,
-        `**${asText(await this.t(gid, "facts_title"))}**
-${asText(body)}`,
+        `**${await this.t(gid, "facts_title")}**\n${await this.t(gid, "facts_help")}\n\n${body}`,
       );
     };
     await guarded(interaction, run);

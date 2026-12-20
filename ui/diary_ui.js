@@ -32,26 +32,35 @@ export class DiaryModal extends ui.Modal {
 }
 
 /** Private browser: pick a diary to read it. Only its owner gets New and Edit. */
-export function diaryList(cog, entries, ownerId, viewerId, heading, empty) {
-  const own = ownerId === viewerId;
+export function diaryList(cog, entries, ownerId, viewerId, heading, empty, index = 0) {
+  const own = String(ownerId) === String(viewerId);
+  const perPage = 25;
+  const pages = Math.ceil(entries.length / perPage);
   const rows = [];
   if (entries.length) {
     const select = new ui.Select({
       placeholder: "Open a diary",
       min_values: 1,
       max_values: 1,
-      options: entries.map((e) => new discord.SelectOption({
+      options: entries.slice(index * perPage, (index + 1) * perPage).map((e) => new discord.SelectOption({
         label: e.title.slice(0, 100),
         value: String(e.id),
         description: e.hidden ? "Private" : "Public",
       })),
     });
-    select.callback = (click) => guarded(click, () => cog.open_diary(click, ownerId, Number(select.values[0])));
+    select.callback = (click, [value]) => guarded(click, () => cog.open_diary(click, ownerId, value));
     rows.push([select]);
   }
-  if (own) {
-    rows.push([sessionButton("New diary", (click) => click.response.send_modal(new DiaryModal(cog)))]);
-  }
+  const actions = [];
+  const goTo = (requested) => async (click) => {
+    const current = await cog.diary_for(click.guild_id, ownerId, click.user);
+    const page = Math.min(requested, Math.max(0, Math.ceil(current.length / perPage) - 1));
+    await click.response.edit_message({ view: diaryList(cog, current, ownerId, viewerId, heading, empty, page) });
+  };
+  if (index > 0) actions.push(sessionButton("Previous", goTo(index - 1)));
+  if (index + 1 < pages) actions.push(sessionButton("Next", goTo(index + 1)));
+  if (own) actions.push(sessionButton("New diary", (click) => click.response.send_modal(new DiaryModal(cog))));
+  if (actions.length) rows.push(actions);
   return sessionView(heading, entries.length ? "Choose a diary below." : empty, { rows, owner: viewerId });
 }
 

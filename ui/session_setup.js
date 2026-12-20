@@ -10,6 +10,7 @@ export const PROCEDURES = {
   deescalation: "De-escalation",
   peace: "Peace treaty",
 };
+export const COURT_MARTIAL_EVENT = "session_court_martial";
 
 const steps = [
   { title: "RP details", fields: [
@@ -69,7 +70,9 @@ export function sessionPanel(draft) {
         ...page("diplomacy-reviewers", "Additional staff invitations", draft.admins.map((id) => `<@${id}>`).join("\n")),
         visible: false,
       }] : []),
-      page("war", "War procedures", "Choose a diplomacy procedure.", procedureButtons),
+      page("war", "War procedures", "Choose a diplomacy procedure or open a court-martial ticket.", [
+        ...procedureButtons, actionButton("Court-martial", COURT_MARTIAL_EVENT),
+      ]),
       ...Object.entries(PROCEDURES).map(([key, title]) => page(key, title, draft[key], [
         actionButton("Open private discussion", `session_${key}`),
       ])),

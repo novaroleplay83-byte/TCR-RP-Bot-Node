@@ -30,6 +30,7 @@ import {
 } from "../ui/progress_ui.js";
 import { commands } from "../runtime/discord.js";
 import { discord } from "../runtime/discord.js";
+import { sessionButton, sessionView } from "../ui/session_ui.js";
 
 import { ui } from "../runtime/discord.js";
 
@@ -71,6 +72,7 @@ export const log = getLogger("tcr.progress");
 export const NAMESPACE = "progress";
 export const MAX_TRACKS = 10;
 export const MAX_TIMELINE_SHOWN = 300;
+const TIMELINE_PAGE_SIZE = 4;
 export const KEY_RE = RegExp("^[a-z0-9_-]{1,32}$");
 export const MIGRATIONS = [
   "\n    CREATE TABLE progress_tracks (\n        id          INTEGER PRIMARY KEY AUTOINCREMENT,\n        guild_id    INTEGER NOT NULL,\n        key         TEXT    NOT NULL,\n        name        TEXT    NOT NULL,\n        description TEXT    NOT NULL DEFAULT '',\n        goal        INTEGER NOT NULL DEFAULT 100,\n        surprise    INTEGER NOT NULL DEFAULT 0,\n        public      INTEGER NOT NULL DEFAULT 1,\n        auto_join   INTEGER NOT NULL DEFAULT 0,\n        UNIQUE (guild_id, key)\n    );\n    CREATE TABLE progress_values (\n        guild_id     INTEGER NOT NULL,\n        track_id     INTEGER NOT NULL REFERENCES progress_tracks(id) ON DELETE CASCADE,\n        user_id      INTEGER NOT NULL,\n        value        INTEGER NOT NULL DEFAULT 0,\n        completed_at REAL,\n        PRIMARY KEY (track_id, user_id)\n    );\n    CREATE TABLE progress_timeline (\n        id         INTEGER PRIMARY KEY AUTOINCREMENT,\n        guild_id   INTEGER NOT NULL,\n        track_id   INTEGER REFERENCES progress_tracks(id) ON DELETE CASCADE,\n        user_id    INTEGER NOT NULL,\n        text       TEXT    NOT NULL,\n        secret     INTEGER NOT NULL DEFAULT 0,\n        author_id  INTEGER,\n        created_at REAL    NOT NULL\n    );\n    CREATE INDEX progress_timeline_user ON progress_timeline (guild_id, user_id, created_at);\n    CREATE TABLE progress_texts (\n        guild_id INTEGER NOT NULL,\n        key      TEXT    NOT NULL,\n        value    TEXT    NOT NULL,\n        PRIMARY KEY (guild_id, key)\n    );\n    ",
@@ -475,14 +477,10 @@ ${asText(theme.EMOJI["timer"])} ${asText(await this.t(gid, "view_surprise_note")
     if (hasValue(track["surprise"])) {
       children.push(theme.text(await this.t(gid, "view_surprise_note")));
     }
+    children.push(theme.text(theme.progress_bar(value, track.goal)));
     if (value <= 0) {
       children.push(theme.text(await this.t(gid, "view_none")));
     } else {
-      children.push(
-        theme.text(
-          theme.progress_bar(Math.min(value, track["goal"]), track["goal"]),
-        ),
-      );
       children.push(
         theme.text(
           await this.t(gid, "view_value", { value, goal: track["goal"] }),
@@ -492,19 +490,20 @@ ${asText(theme.EMOJI["timer"])} ${asText(await this.t(gid, "view_surprise_note")
         children.push(theme.text(await this.t(gid, "view_complete")));
       }
     }
+    const lines = this.timelineLines(gid, track.id, user.id);
     children.push(theme.separator());
-    children.push(
-      theme.text(
-        await this.timeline_text(gid, track["id"], user.id, { staff: false }),
-      ),
-    );
+    children.push(theme.text(lines.slice(0, TIMELINE_PAGE_SIZE).join("\n") || await this.t(gid, "timeline_empty")));
+    if (lines.length > TIMELINE_PAGE_SIZE) {
+      children.push(new ui.ActionRow(sessionButton("Full timeline", (click) => this.timeline(click, track.key))));
+    }
     children.push(theme.text(theme.footer()));
-    const view = new ui.LayoutView({ timeout: null });
+    const view = new ui.LayoutView({ timeout: 600 });
+    view.interaction_check = (click) => click.guild_id === gid && click.user.id === user.id;
     view.add_item(theme.container(...children));
     return view;
   }
   /** Timeline lines, oldest first. Staff-only entries are included only for staff. */
-  async timeline_text(gid, track_id, user_id, { staff } = {}) {
+  timelineLines(gid, track_id, user_id, { staff = false } = {}) {
     let sql =
       "SELECT * FROM progress_timeline WHERE guild_id = ? AND user_id = ?";
     const params = [gid, user_id];
@@ -515,22 +514,13 @@ ${asText(theme.EMOJI["timer"])} ${asText(await this.t(gid, "view_surprise_note")
     if (!hasValue(staff)) {
       sql += " AND secret = 0";
     }
-    const rows = this.db.fetchall(sql + " ORDER BY created_at LIMIT ?", [
+    const rows = this.db.fetchall(sql + " ORDER BY created_at, id LIMIT ?", [
       ...params,
       MAX_TIMELINE_SHOWN,
     ]);
-    if (!hasValue(rows)) {
-      return await this.t(gid, "timeline_empty");
-    }
-    return [
-      ...iterable(
-        [...iterable(rows)].map(
-          (r) =>
-            `<t:${asText(integer(r["created_at"]))}:d> ${asText(r["text"])}` +
-            (hasValue(r["secret"]) ? " *(staff)*" : ""),
-        ),
-      ),
-    ].join("\n");
+    return rows.map(({ created_at, text, secret }) =>
+      `<t:${Math.floor(created_at)}:d> ${text}${secret ? " *(staff)*" : ""}`,
+    );
   }
   async _pick_track(interaction, track) {
     const gid = interaction.guild_id || 0;
@@ -557,17 +547,22 @@ ${asText(theme.EMOJI["timer"])} ${asText(await this.t(gid, "view_surprise_note")
     const run = async () => {
       const gid = interaction.guild_id || 0;
       const row = await this._pick_track(interaction, track);
-      const body = await this.timeline_text(
-        gid,
-        row["id"],
-        interaction.user.id,
-        { staff: false },
-      );
-      await notice(
-        interaction,
-        `**${asText(await this.t(gid, "timeline_title", { track: row["name"] }))}**
-${asText(body)}`,
-      );
+      const owner = interaction.user.id;
+      const title = await this.t(gid, "timeline_title", { track: row.name });
+      const show = async (click, index = 0) => {
+        const lines = this.timelineLines(gid, row.id, owner);
+        const count = Math.max(1, Math.ceil(lines.length / TIMELINE_PAGE_SIZE));
+        const page = Math.min(index, count - 1);
+        const start = page * TIMELINE_PAGE_SIZE;
+        const body = lines.slice(start, start + TIMELINE_PAGE_SIZE).join("\n\n") || await this.t(gid, "timeline_empty");
+        const buttons = [];
+        if (page > 0) buttons.push(sessionButton("Previous", (current) => show(current, page - 1)));
+        if (page + 1 < count) buttons.push(sessionButton("Next", (current) => show(current, page + 1)));
+        const view = sessionView(title, body, { owner, rows: buttons.length ? [buttons] : [] });
+        if (click === interaction) await click.response.send_message({ view, ephemeral: true });
+        else await click.response.edit_message({ view });
+      };
+      await show(interaction);
     };
     await guarded(interaction, run);
   }

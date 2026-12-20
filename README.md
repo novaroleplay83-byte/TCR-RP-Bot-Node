@@ -42,10 +42,14 @@ Run `npm run sync:commands` to refresh the Discord command list without restarti
 1. Open `/admin` and press **Create new RP**. Choose a name, a panel key and a text channel. Complete the scenario, rules, mechanics, diplomacy and trade forms, then press **Publish RP panel**.
 2. Use **Admin → Panels** to change the panel’s pages, buttons, styles and visibility. Use **Refresh** to update posted copies. Each player can have up to three diplomacy requests awaiting a decision. If no Neutral Admin can join a discussion thread, staff can still decide the request under **Admin → Diplomacy**.
 3. Use **Admin → RP Setup** to add, edit and remove dated timeline events and to upload, reorder or remove map snapshots for that panel. Timeline and map IDs appear in their player views. Maps accept up to 12 PNG, JPEG or WebP snapshots of up to 5 MB each. **Play map progression** generates an MP4 from two or more snapshots in order. Install FFmpeg with `libx264` on the bot host and put it on `PATH` or set `FFMPEG_PATH` to its executable.
-4. Players can use **War procedures** to request an escalation, declaration, de-escalation or peace treaty. They select the other nation’s player, enter the reason or terms, and set the cooldown in minutes. The bot opens a private thread, tags both players and pings the Neutral Admin role. Give the bot **View Channel**, **Create Private Threads**, **Send Messages in Threads** and **Manage Threads** in the panel’s channel. Invitees need **View Channel** and **Send Messages in Threads** there.
+4. Players can request an escalation, declaration, de-escalation or peace treaty from **War procedures** on the RP panel or **RP → Diplomacy → New request**. They select the other nation’s player, enter the reason or terms, and set the cooldown in minutes. The bot opens a private thread in the RP panel’s channel, tags both players and pings the Neutral Admin role. Give the bot **View Channel**, **Create Private Threads**, **Send Messages in Threads** and **Manage Threads** in the panel’s channel. Invitees need **View Channel** and **Send Messages in Threads** there.
 5. Reviewers can approve or deny requests inside the thread. Staff can also use **Admin → Diplomacy → Review**. Approval adds the entry to both players’ profiles and publishes public entries in the configured diplomacy channel or the RP panel’s channel. Secret treaties are visible to the two players and reviewers. The bot pings both players in the thread at cooldown expiry. A standard declaration requires an approved escalation between the same players on the same RP panel and its completed cooldown. Players can select **Surprise attack** to skip escalation.
 
 Each panel has its own timeline and map snapshots. **Players and teams** shows approved registrations for the server, and **Offer a trade** uses the server’s existing trade workflow.
+
+Use **Court-martial** under **War procedures** or **RP → Diplomacy** to open a private ticket. Enter any additional nation names one per line. The bot invites and tags their approved players and pings the Neutral Admin role. Startup adds this button to existing RP panels that use the built-in war procedures.
+
+Staff can open **Participant diaries** from `/admin` to browse public and private diaries by participant. **RP → Profiles → Facts** explains the optional profile fields the bot can fill from RP activity, including nation, points, wins, and milestones. Admins can also add custom facts.
 
 ## Review nation applications
 
@@ -72,9 +76,9 @@ Startup applies registration migration 2 and live-map migration 1. Registration 
 
 1. Open **Admin → RP Clock → Setup**. Pick the RP panel key, the speed multiplier and how many real minutes an in-game day takes at 1×. For example, with 60 minutes at 1×, a day takes 15 minutes at 4×. The default is 24 hours at 1×.
 2. Use **Set phase** to set a starting day, title and details. A phase continues until the next phase starts. **Phase world** assigns its season, peace or war period, and trade rules. These labels describe the RP rules in effect. For a surprise phase, use **Phase teaser** to add an optional public hint that appears until its starting day.
-3. Use **Start** to start at day one or resume a paused clock. Starting posts the tracker beside the RP panel if it has already been published. Use **Post** to choose a different channel or publish a tracker separately. The tracker updates at each day change, including after a restart.
+3. Use **Start** to start at day one or resume a paused clock. Starting posts the tracker beside the RP panel if it has already been published. Use **Post** to choose a different channel or publish a tracker separately. The tracker updates during the day and at day changes, including after a restart.
 
-The public tracker shows the current day and phase, registered players and teams, and the next phase. **Full timeline** opens a private view of the schedule and revealed details. **Live map** opens the latest snapshot in the panel’s map sequence. Upload new snapshots under **RP Setup** to update it.
+The public tracker shows progress through the current day, the current and next phases, and registered players and teams. **Full timeline** opens a private view of the schedule and revealed details. **Live map** opens the latest snapshot in the panel’s map sequence. Upload new snapshots under **RP Setup** to update it.
 
 ## Handle offers and treaties
 
