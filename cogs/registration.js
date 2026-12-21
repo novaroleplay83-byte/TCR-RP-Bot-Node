@@ -756,7 +756,7 @@ export class Registration extends commands.GroupCog {
     const thread = await this.reviews.sync(gid, result.id);
     const text = await this.t(gid, "submitted_msg");
     await this.say(interaction, thread ? text + "\nDiscussion: <#" + thread + ">." :
-      "Application #" + result.id + " is saved. The bot will retry opening its review thread. Check Registration → Status for updates.");
+      "Application #" + result.id + " is saved. The bot will retry Discord delivery. Check Registration → Status for updates.");
     await this.bot.events.publish("registration_submitted", gid, { user_id: uid, request_id: result.id, choices });
     log.info("Application %s submitted in guild %s (thread %s)", result.id, gid, thread);
   }
@@ -853,8 +853,8 @@ export class Registration extends commands.GroupCog {
     if (!request.application_channel_id && request.review_message_id) {
       await this._close_review(guild, request, statusLine);
     }
-    const thread = await this.reviews.sync(request.guild_id, request.id);
-    return Boolean(thread && this.reviews.request(request.guild_id, request.id).application_channel_id);
+    await this.reviews.sync(request.guild_id, request.id);
+    return Boolean(this.reviews.request(request.guild_id, request.id)?.decision_notice_id);
   }
   async _close_review(guild, req, status_line) {
     let channel, choices;
@@ -895,14 +895,13 @@ export class Registration extends commands.GroupCog {
     const req = this.db.fetchone("SELECT * FROM registration_requests WHERE id = ? AND guild_id = ?", [req_id, gid]);
     if (req?.status !== "pending") throw new RegError(await this.t(gid, "already_decided_msg"));
     const open = (await this.nations(gid, { enabled_only: true })).filter((n) => !n.capacity || n.used < n.capacity);
-    if (!open.length) throw new RegError(await this.t(gid, "no_nations_msg"));
     const choices = loads(req.choices);
     const ranked = (Array.isArray(choices) ? choices : [])
       .map((id, index) => ({ ...open.find((n) => String(n.id) === String(id)), rank: index + 1 }))
       .filter((n) => n.id !== undefined);
     const others = open.filter((n) => !ranked.some((r) => r.id === n.id));
     await interaction.response.send_message({
-      view: new AssignView(this, interaction.user.id, req_id, ranked, others),
+      view: new AssignView(this, interaction.user.id, req, ranked, others, await this.t(gid, "no_nations_msg")),
       ephemeral: true,
     });
   }

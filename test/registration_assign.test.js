@@ -88,10 +88,23 @@ test("a player applies, staff pick a ranked nation from the pending queue, and a
 
   await cog.open_apply(playerInteraction);
   await choose("Canada", playerInteraction);
+  let noteModal;
+  const rawNoteButton = { user: player.user, showModal: (modal) => { noteModal = modal; } };
+  rawNoteButton.user.id = String(PLAYER);
+  const noteButton = { ...playerInteraction, response: bot.components.adapt(rawNoteButton, bot).response };
+  await click(button("Application note"), undefined, noteButton);
+  const note = "I can play on weekends.";
+  await bot.components.route({
+    customId: noteModal.custom_id,
+    user: rawNoteButton.user,
+    isModalSubmit: () => true,
+    fields: { getTextInputValue: () => note },
+  }, { response: { send_message: () => {} } }, bot.dynamicItems);
   await choose("France", playerInteraction);
   await click(button("Submit"), undefined, playerInteraction);
   const request = cog.db.fetchval("SELECT id FROM registration_requests WHERE guild_id = ? AND user_id = ?", [GUILD, PLAYER]);
   assert.ok(request);
+  assert.equal(cog.db.fetchval("SELECT application_note FROM registration_requests WHERE id = ?", [request]), note);
   assert.equal(nickname, null);
   for (let i = 1n; i <= 25n; i++) {
     cog.db.execute("INSERT INTO registration_requests (guild_id, user_id, created_at) VALUES (?, ?, 0)", [GUILD, PLAYER + i]);
@@ -107,12 +120,16 @@ test("a player applies, staff pick a ranked nation from the pending queue, and a
   assert.equal(queue().options[0].description, "Canada, France");
   assert.equal(queue().options[0].label, `#${request} · HC | Grindlol`);
   const refresh = button("Refresh");
+  assert.equal(await click(queue(), [String(request)], playerInteraction), false);
   await click(queue(), [String(request)]);
+  const readNote = () => payload.components[0].components.find(({ content }) => content?.includes("Application note")).content;
+  assert.ok(readNote().includes(note));
   assert.deepEqual(queue().options.map(({ label, description }) => [label, description]), [
     ["Canada", "Choice #1"], ["France", "Choice #2"],
   ]);
   assert.equal(cog.db.fetchval("SELECT status FROM registration_requests WHERE id = ?", [request]), "pending");
   await choose("France");
+  assert.ok(readNote().includes(note));
   await click(button("Confirm approval"));
 
   const france = cog.db.fetchone("SELECT * FROM registration_nations WHERE name = 'France'");

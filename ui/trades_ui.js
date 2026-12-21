@@ -15,7 +15,7 @@ import { is_staff } from "../core/perms.js";
  * Helpers for the trades cog: errors, notices, persistent accept/decline buttons, modals.
  *
  * Imports nothing from cogs. Buttons find the cog at click time through bot.get_cog("Trades").
- * Custom ids: tcr:trade:<a|d|c>:<id> where a=accept, d=decline, c=cancel (proposer only).
+ * Custom ids: tcr:trade:<a|d|c|f|r>:<id> for player decisions and staff review.
  */
 
 export const log = getLogger("tcr.trades.ui");
@@ -71,12 +71,14 @@ export function get_cog(interaction) {
 
 /** Accept / Decline / Cancel on a trade message. Persistent: the offer id is in the custom_id. */
 export class TradeButton extends ui.DynamicItem {
-  static template = new RegExp("^tcr:trade:(?<k>[adc]):(?<id>[0-9]+)$");
+  static template = new RegExp("^tcr:trade:(?<k>[adcfr]):(?<id>[0-9]+)$");
   constructor(k, offer_id, { label = "", emoji = null } = {}) {
     const style = {
       a: discord.ButtonStyle.success,
       d: discord.ButtonStyle.danger,
       c: discord.ButtonStyle.secondary,
+      f: discord.ButtonStyle.success,
+      r: discord.ButtonStyle.danger,
     }[k];
     super(
       new ui.Button({
@@ -94,6 +96,11 @@ export class TradeButton extends ui.DynamicItem {
   async callback(interaction) {
     const run = async () => {
       const cog = get_cog(interaction);
+      if (this.k === "f") return cog.staff_confirm(interaction, this.offer_id);
+      if (this.k === "r") {
+        if (!await is_staff(cog.db, interaction.user)) throw new TradeError(await cog.t(interaction.guild_id, "not_staff"));
+        return interaction.response.send_modal(new TradeRejectModal(cog, this.offer_id));
+      }
       await cog.button_action(interaction, this.k, this.offer_id);
     };
     await guarded(interaction, run);
@@ -209,7 +216,8 @@ export class TradeBrowser {
       proposer: `<@${offer.proposer_id}>`, recipient: `<@${offer.recipient_id}>`,
       gives: offer.gives.replaceAll("\n", ", "), wants: offer.wants.replaceAll("\n", ", "), note: offer.note,
     });
-    await this.render(interaction, `Trade #${id}`, `**${statuses[offer.status] ?? offer.status}**\n\n${terms}`, [row(...buttons)], true);
+    const discussion = offer.thread_parent_id && offer.channel_id && offer.message_id ? `\nOpen <#${offer.channel_id}> to discuss the trade.` : "";
+    await this.render(interaction, `Trade #${id}`, `**${statuses[offer.status] ?? offer.status}**${discussion}\n\n${terms}`, [row(...buttons)], true);
   }
 }
 

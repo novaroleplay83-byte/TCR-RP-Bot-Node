@@ -1155,7 +1155,7 @@ test("standard war declarations require an approved, cooled escalation in the sa
   assert.deepEqual((await war.profileEntries(GUILD_ID, target, member(PLAYER + 1n))).map(({ text }) => text.split(" #")[0]), ["War de-escalation", "War escalation"]);
 });
 
-test("players can act on distinct offers to the same recipient and staff can review them", async (t) => {
+test("players and staff can act on distinct offers when private trade threads are unavailable", async (t) => {
   const bot = await withBot(t);
   const trades = bot.get_cog("Trades");
   const sent = [];
@@ -1179,12 +1179,7 @@ test("players can act on distinct offers to the same recipient and staff can rev
     trades.create_offer(withServer().interaction, NEUTRAL_ROLE, "Tools", "Wood", "Second offer"),
   ]);
   assert.notEqual(first, second);
-  assert.equal(sent.length, 2);
-  assert.match(readText(sent[0].components), /Gold, Iron|Tools/);
-  for (const payload of sent) {
-    const row = payload.components[0].components.find(({ type }) => type === ComponentType.ActionRow);
-    assert.deepEqual(row.components.map(({ label }) => label), ["Accept", "Decline", "Cancel"]);
-  }
+  assert.equal(sent.length, 0);
   const inbox = withServer(member(NEUTRAL_ROLE));
   await trades.mine(inbox.interaction);
   const selector = inbox.replies[0][0].view.children[0].children[2].children[0];
@@ -1205,6 +1200,7 @@ test("players can act on distinct offers to the same recipient and staff can rev
   await trades.staff_reject(withServer(member(PLAYER + 100n, [], true)).interaction, second, "Revise the terms.");
   assert.equal((await trades.offer(GUILD_ID, first)).status, "completed");
   assert.equal((await trades.offer(GUILD_ID, second)).status, "rejected");
+  assert.equal(sent.length, 0);
   const stranger = withServer(member(PLAYER + 800n));
   await trades.mine(stranger.interaction);
   assert.match(readText(bot.components.payload(stranger.replies.at(-1)[0]).components), /no trades/);

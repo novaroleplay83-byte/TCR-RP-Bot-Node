@@ -1,19 +1,16 @@
 import { ChannelType, EmbedBuilder, Events, PermissionFlagsBits, escapeMarkdown } from "discord.js";
 import { fetchChannel, KeyedQueue, namedTextChannel } from "./discord_channels.js";
 import { loads } from "./db.js";
-import { is_staff, neutralReviewMention } from "./perms.js";
+import { is_staff } from "./perms.js";
+import {
+  THREAD_ACCESS, THREAD_BOT_ACCESS, closeReviewAlert, findPrivateThread, privateThreadOverwrites,
+  removeThreadMember, syncReviewAlert, threadReviewers,
+} from "./private_threads.js";
 import { member } from "../runtime/discord.js";
 import { now } from "../runtime/values.js";
 import { ReviewButton } from "../ui/registration_ui.js";
 
-const THREAD_PERMISSIONS = [
-  PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessagesInThreads,
-  PermissionFlagsBits.ReadMessageHistory,
-];
-const BOT_PERMISSIONS = [
-  ...THREAD_PERMISSIONS, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks,
-  PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.ManageThreads,
-];
+const BOT_PERMISSIONS = [...THREAD_BOT_ACCESS, PermissionFlagsBits.EmbedLinks];
 
 export class ApplicationReview {
   constructor(registration) {
@@ -21,7 +18,6 @@ export class ApplicationReview {
     this.bot = registration.bot;
     this.db = registration.db;
     this.queue = new KeyedQueue();
-    this.memberLists = new Map();
     this.accessChecks = new Set();
     this.memberChanged = (_previous, current) => {
       const check = this.reviewAccess(current).catch((error) => {
@@ -103,34 +99,10 @@ export class ApplicationReview {
     const parent = await namedTextChannel(guild, "applications", {
       topic: "Start an application from /rp → Registration. Application discussions take place in private threads.",
       reason: "Nation application intake",
-      permissionOverwrites: [
-        {
-          id: guild.id,
-          allow: THREAD_PERMISSIONS,
-          deny: [PermissionFlagsBits.SendMessages, PermissionFlagsBits.CreatePublicThreads,
-            PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.ManageThreads],
-        },
-        { id: this.bot.user.id, allow: BOT_PERMISSIONS },
-      ],
+      permissionOverwrites: privateThreadOverwrites(guild, this.bot.user.id, BOT_PERMISSIONS),
     });
     this.db.execute("UPDATE registration_settings SET application_channel_id = ? WHERE guild_id = ?", [BigInt(parent.id), guildId]);
     return parent;
-  }
-
-  async reviewers(guild, parent, applicantId) {
-    if (!this.memberLists.has(guild.id)) {
-      const fill = guild.members.fetch({ time: 8_000 }).catch((error) => {
-        this.memberLists.delete(guild.id);
-        console.warn("Could not populate staff list for guild %s: %s", guild.id, error.message);
-      });
-      this.memberLists.set(guild.id, fill);
-    }
-    await this.memberLists.get(guild.id);
-    const candidates = guild.members.cache.filter((candidate) =>
-      candidate.id !== applicantId && !candidate.user.bot && parent.permissionsFor(candidate)?.has(THREAD_PERMISSIONS));
-    const staff = await Promise.all(candidates.map(async (candidate) =>
-      await is_staff(this.db, member(candidate, this.bot.components)) ? candidate.id : null));
-    return staff.filter(Boolean);
   }
 
   async reviewAccess(candidate) {
@@ -157,17 +129,7 @@ export class ApplicationReview {
       if (authorized) continue;
       try {
         const thread = await fetchChannel(guild, row.review_channel_id, ChannelType.PrivateThread);
-        if (thread) {
-          const archived = thread.archived;
-          try {
-            if (archived) await thread.setArchived(false);
-            await thread.members.remove(id);
-          } catch (error) {
-            if (error.code !== 10007) throw error;
-          } finally {
-            if (archived && !thread.archived) await thread.setArchived(true);
-          }
-        }
+        if (thread) await removeThreadMember(thread, id);
         this.db.execute("DELETE FROM registration_thread_reviewers WHERE request_id = ? AND user_id = ?", [row.id, BigInt(id)]);
       } catch (error) {
         console.warn("Could not remove former reviewer from application %s: %s", row.id, error.message);
@@ -175,63 +137,53 @@ export class ApplicationReview {
     }
   }
 
-  async previousThread(parent, request) {
-    const matches = (thread) => thread.name === `Nation application #${request.id}` && thread.parentId === parent.id &&
-      thread.type === ChannelType.PrivateThread && thread.ownerId === this.bot.user.id;
-    const active = (await parent.threads.fetchActive()).threads.find(matches);
-    if (active || (!request.review_attempt_at && now() - request.created_at < 3600)) return active;
-    let before;
-    do {
-      const { threads, hasMore } = await parent.threads.fetchArchived({ type: "private", fetchAll: true, limit: 100, before });
-      const match = threads.find(matches);
-      if (match) return match;
-      const oldest = threads.last()?.archiveTimestamp;
-      if (!hasMore || !oldest || oldest === before || oldest < request.created_at * 1000) return null;
-      before = oldest;
-    } while (before);
-    return null;
-  }
-
   async open(guild, request) {
     const { id, guild_id: guildId } = request;
+    const stored = await fetchChannel(guild, request.application_channel_id, ChannelType.GuildText);
+    const parent = stored ?? await this.parent(guild, guildId);
+    if (!stored) {
+      const parentId = BigInt(parent.id);
+      this.db.execute(
+        "UPDATE registration_requests SET application_channel_id = ?, review_channel_id = NULL, review_message_id = NULL, alert_message_id = NULL WHERE id = ?",
+        [parentId, id],
+      );
+      request = { ...request, application_channel_id: parentId, review_channel_id: null, review_message_id: null, alert_message_id: null };
+    }
+
+    let threadError;
+    try {
+      await this.openThread(guild, parent, request);
+    } catch (error) {
+      threadError = error;
+    }
+    const current = this.request(guildId, id);
+    if (current.status === "pending") await this.alert(guild, parent, current);
+    if (threadError) throw threadError;
+  }
+
+  async openThread(guild, parent, request) {
+    const { id } = request;
     const applicantId = String(request.user_id);
-    const parent = await this.parent(guild, guildId);
     if (!parent.permissionsFor(this.bot.user)?.has(BOT_PERMISSIONS)) {
       throw new Error("The bot is missing application channel or thread permissions");
     }
-    const applicant = await guild.members.fetch(applicantId);
-    if (!parent.permissionsFor(applicant)?.has(THREAD_PERMISSIONS)) {
-      throw new Error("The applicant needs View Channel, Read Message History and Send Messages in Threads in #applications");
-    }
-
-    let thread = await fetchChannel(guild, request.review_channel_id, ChannelType.PrivateThread);
+    const stored = await fetchChannel(guild, request.review_channel_id, ChannelType.PrivateThread);
+    let thread = stored?.parentId === parent.id ? stored : null;
     const existingThread = Boolean(thread);
     if (!thread) {
       const name = "Nation application #" + id;
-      thread = await this.previousThread(parent, request) ?? await parent.threads.create({
+      thread = await findPrivateThread(parent, name, this.bot.user.id, request.created_at,
+        request.review_attempt_at || now() - request.created_at >= 3600) ?? await parent.threads.create({
         name, type: ChannelType.PrivateThread, invitable: false, autoArchiveDuration: 1440,
         reason: "Nation application #" + id,
       });
       this.db.execute(
-        "UPDATE registration_requests SET application_channel_id = ?, review_channel_id = ?, review_message_id = NULL, alert_message_id = NULL WHERE id = ?",
-        [BigInt(parent.id), BigInt(thread.id), id],
+        "UPDATE registration_requests SET review_channel_id = ?, review_message_id = NULL WHERE id = ?",
+        [BigInt(thread.id), id],
       );
     }
     if (thread.archived) await thread.setArchived(false);
     if (!request.review_message_id || !existingThread) {
-      await thread.members.add(applicantId);
-      const staff = await this.reviewers(guild, parent, applicantId);
-      for (const reviewerId of staff) {
-        this.db.execute(
-          "INSERT OR IGNORE INTO registration_thread_reviewers (request_id, user_id, checked_at) VALUES (?, ?, ?)",
-          [id, BigInt(reviewerId), now()],
-        );
-        try {
-          await thread.members.add(reviewerId);
-        } catch (error) {
-          console.warn("Could not invite staff to application thread %s: %s", thread.id, error.message);
-        }
-      }
       const latest = await thread.messages.fetch({ limit: 25 });
       const review = latest.find((message) => message.author.id === this.bot.user.id &&
         message.embeds.some((embed) => embed.footer?.text === "Nation application #" + id));
@@ -240,14 +192,46 @@ export class ApplicationReview {
       });
       this.db.execute("UPDATE registration_requests SET review_message_id = ? WHERE id = ?", [BigInt(message.id), id]);
     }
-    if ((!request.alert_message_id || !existingThread) && this.request(guildId, id).status === "pending") {
-      const { mention, allowedMentions } = await neutralReviewMention(this.db, guildId, guild.roles.cache);
-      const content = mention + " Nation application #" + id + " is awaiting review in <#" + thread.id + ">.";
-      const recent = await parent.messages.fetch({ limit: 25 });
-      const alert = recent.find((message) => message.author.id === this.bot.user.id &&
-        message.content.endsWith("Nation application #" + id + " is awaiting review in <#" + thread.id + ">.")) ??
-        await parent.send({ content, allowedMentions, nonce: "aa-" + id, enforceNonce: true });
-      this.db.execute("UPDATE registration_requests SET alert_message_id = ? WHERE id = ?", [BigInt(alert.id), id]);
+
+    let invitationError;
+    try {
+      const applicant = await guild.members.fetch(applicantId);
+      if (!parent.permissionsFor(applicant)?.has(THREAD_ACCESS)) {
+        throw new Error("The applicant needs View Channel, Read Message History and Send Messages in Threads in #applications");
+      }
+      await thread.members.add(applicantId);
+    } catch (error) {
+      invitationError = error;
+    }
+    const staff = await threadReviewers(this.bot, guild, parent, [applicantId]);
+    for (const reviewerId of staff) {
+      this.db.execute(
+        "INSERT OR IGNORE INTO registration_thread_reviewers (request_id, user_id, checked_at) VALUES (?, ?, ?)",
+        [id, BigInt(reviewerId), now()],
+      );
+      try {
+        await thread.members.add(reviewerId);
+      } catch (error) {
+        invitationError ??= error;
+        console.warn("Could not invite staff to application thread %s: %s", thread.id, error.message);
+      }
+    }
+    if (invitationError) throw invitationError;
+  }
+
+  async alert(guild, parent, request) {
+    const { id, review_channel_id: threadId, review_message_id: reviewId } = request;
+    const link = threadId && reviewId ? `<#${threadId}>` : "";
+    const alertId = await syncReviewAlert(this.bot, guild, parent, {
+      messageId: request.alert_message_id,
+      link,
+      summary: `Nation application #${id} is awaiting review in **Admin → Applications**.`,
+      additionalSummary: `Nation application #${id} was submitted. Open **Admin → Applications**.`,
+      legacySummary: link && `Nation application #${id} is awaiting review in ${link}.`,
+      nonce: `aa-${id.toString(36)}`,
+    });
+    if (!request.alert_message_id) {
+      this.db.execute("UPDATE registration_requests SET alert_message_id = ? WHERE id = ?", [alertId, id]);
     }
   }
 
@@ -283,10 +267,21 @@ export class ApplicationReview {
 
   async close(guild, request) {
     const thread = await fetchChannel(guild, request.review_channel_id, ChannelType.PrivateThread);
-    if (!thread || !request.application_channel_id) return;
+    if (thread && request.application_channel_id) await this.closeThread(thread, request);
+    if (!request.alert_message_id) return;
+    const parent = await fetchChannel(guild, request.application_channel_id, ChannelType.GuildText);
+    await closeReviewAlert(parent, request.alert_message_id, `Nation application #${request.id} has been closed.`);
+  }
+
+  async closeThread(thread, request) {
     const payload = await this.payload(request);
     // A retry after Discord archived the thread can finish without reopening it.
-    const notify = request.status !== "cancelled" && !request.decision_notice_id;
+    const user = String(request.user_id);
+    const notify = request.status !== "cancelled" && !request.decision_notice_id &&
+      await thread.members.fetch({ member: user }).catch((error) => {
+        if (error.code !== 10007) throw error;
+        return null;
+      });
     if (!(thread.archived && thread.locked) || notify) {
       if (thread.archived) await thread.setArchived(false);
       if (request.review_message_id) {
@@ -297,7 +292,6 @@ export class ApplicationReview {
         }
       }
       if (notify) {
-        const user = String(request.user_id);
         const content = `<@${user}> Your nation application was ${request.status === "approved" ? "approved" : "rejected"}.`;
         const recent = await thread.messages.fetch({ limit: 25 });
         const notice = recent.find((message) => message.author.id === this.bot.user.id && message.content === content) ??
@@ -306,16 +300,6 @@ export class ApplicationReview {
         this.db.execute("UPDATE registration_requests SET decision_notice_id = ? WHERE id = ?", [BigInt(notice.id), request.id]);
       }
       await thread.edit({ archived: true, locked: true, reason: "Nation application completed" });
-    }
-    if (!request.alert_message_id) return;
-    const parent = await fetchChannel(guild, request.application_channel_id, ChannelType.GuildText);
-    try {
-      await parent?.messages.edit(String(request.alert_message_id), {
-        content: "Nation application #" + request.id + " has been closed.",
-        allowedMentions: { parse: [], repliedUser: false },
-      });
-    } catch (error) {
-      if (error.code !== 10008) throw error;
     }
   }
 }

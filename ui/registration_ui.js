@@ -1,4 +1,5 @@
 import * as theme from "../core/theme.js";
+import { escapeMarkdown } from "discord.js";
 import {
   asText,
   getLogger,
@@ -157,18 +158,24 @@ export class ApplyView extends dui.LayoutView {
 
 /** Shown to staff after Approve: choose which nation the applicant gets, then confirm. */
 export class AssignView extends dui.LayoutView {
-  constructor(cog, staff_id, request_id, ranked, others, selected = null) {
+  constructor(cog, staff_id, request, ranked, others, unavailable, selected = null) {
     super({ timeout: 600 });
+    const request_id = request.id;
     const picked = [...ranked, ...others].find((n) => n.id === selected);
     const redraw = async (interaction, id) => {
-      await interaction.response.edit_message({ view: new AssignView(cog, staff_id, request_id, ranked, others, id) });
+      await interaction.response.edit_message({ view: new AssignView(cog, staff_id, request, ranked, others, unavailable, id) });
       this.stop();
     };
     this.staff_id = staff_id;
     const children = [
       theme.text(`## Assign a nation · request #${asText(request_id)}`),
-      theme.text(picked ? `Selected: **${picked.name}**` : "Choose the nation to give, then press Confirm."),
+      theme.text(`**Application note**\n${escapeMarkdown(request.application_note || "No note provided.")}`),
     ];
+    if (!ranked.length && !others.length) {
+      this.add_item(theme.container(...children, theme.text(unavailable)));
+      return;
+    }
+    children.push(theme.text(picked ? `Selected: **${picked.name}**` : "Choose the nation to give, then press Confirm."));
     if (ranked.length) {
       children.push(selectRow("Applicant's choices", ranked.map((n) => ({
         label: slice(n.name, 0, 100), value: asText(n.id), description: `Choice #${n.rank}`,

@@ -42,7 +42,7 @@ function interaction(bot, user, guild) {
 function mockDiscord(t, bot, channels = new Collection()) {
   bot.user = { id: BOT };
   const created = [];
-  const staffRole = { id: NEUTRAL_ADMIN_ROLE_ID, name: "RP Neutral Admin" };
+  const staffRole = { id: NEUTRAL_ADMIN_ROLE_ID, name: "RP Neutral Admin", mentionable: true };
   const rawGuild = {
     available: true, id: String(GUILD), ownerId: String(REVIEWER), name: "Celestial",
     roles: { cache: new Collection([[staffRole.id, staffRole]]) },
@@ -75,7 +75,14 @@ function mockDiscord(t, bot, channels = new Collection()) {
       }])) },
       archived: false, locked: false, deliveries, invited,
       permissionsFor: () => ({ has: () => true }),
-      members: { add: async (id) => invited.add(id), remove: async (id) => invited.delete(id) },
+      members: {
+        add: async (id) => invited.add(id),
+        remove: async (id) => invited.delete(id),
+        fetch: async ({ member }) => {
+          if (invited.has(member)) return { id: member };
+          throw Object.assign(new Error("Unknown Member"), { code: 10007 });
+        },
+      },
       messages: {
         edit: (id, payload) => stored.get(id).edit(payload),
         fetch: async (id) => typeof id === "string" ? stored.get(id) : stored,
@@ -219,6 +226,174 @@ test("applications seed and paginate eligible nations, deliver privately, serial
   await reopened.get_cog("Registration").reviews.reviewAccess(former);
   assert.ok(threads.every((thread) => thread.archived && thread.locked && !thread.invited.has(String(REVIEWER))));
   assert.equal(restored.created.length, 0);
+});
+
+test("application alerts still reach Neutral Admins when Discord blocks private thread delivery", async (t) => {
+  const bot = new RPBot(":memory:");
+  await bot.load();
+  t.after(() => bot.close());
+  const { created, rawGuild, wrappedGuild, dms } = mockDiscord(t, bot);
+  rawGuild.roles.cache.get(NEUTRAL_ADMIN_ROLE_ID).mentionable = false;
+  const parent = await rawGuild.channels.create({ name: "applications", type: ChannelType.GuildText });
+  const botPermissions = new PermissionsBitField([
+    PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory,
+    PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.ManageThreads,
+  ]);
+  const applicantPermissions = new PermissionsBitField();
+  parent.permissionsFor = ({ id }) => {
+    if (id === BOT) return botPermissions;
+    if (id === String(APPLICANT)) return applicantPermissions;
+    return new PermissionsBitField([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory]);
+  };
+  t.mock.method(console, "warn", () => {});
+
+  const registration = bot.get_cog("Registration");
+  const nation = bot.db.execute("INSERT INTO registration_nations (guild_id, name, tag) VALUES (?, 'France', 'FRA')", [GUILD]);
+  const apply = (id) => registration.submit(interaction(bot, actor(id, wrappedGuild), wrappedGuild), [nation], "A private note.");
+  await apply(APPLICANT);
+  await apply(SECOND);
+  assert.equal(created.filter(({ type }) => type === ChannelType.PrivateThread).length, 0);
+  assert.equal(parent.deliveries.length, 2);
+  assert.deepEqual(parent.deliveries[0].allowedMentions.users, [String(REVIEWER)]);
+  assert.match(parent.deliveries[0].content, /Admin → Applications/);
+  assert.doesNotMatch(parent.deliveries[0].content, /A private note/);
+  assert.equal(registration.reviews.request(GUILD, 1).review_sync, 1);
+
+  const staff = interaction(bot, actor(REVIEWER, wrappedGuild, { roles: [NEUTRAL_ADMIN_ROLE_ID] }), wrappedGuild);
+  await registration.deny_request(staff, 2, "Round closed.");
+  const closed = await parent.messages.fetch(String(registration.reviews.request(GUILD, 2).alert_message_id));
+  assert.match(closed.content, /has been closed/);
+  assert.equal(dms[0].id, SECOND);
+
+  botPermissions.add(PermissionFlagsBits.CreatePrivateThreads);
+  await registration.reviews.retry();
+  const thread = created.find(({ type }) => type === ChannelType.PrivateThread);
+  assert.equal(thread.type, ChannelType.PrivateThread);
+  assert.deepEqual([...thread.invited], [String(REVIEWER)]);
+  const review = (await thread.messages.fetch()).first();
+  assert.equal(review.embeds[0].fields.find(({ name }) => name === "Application note").value, "A private note.");
+  assert.equal(parent.deliveries.length, 2);
+  const alert = await parent.messages.fetch(String(registration.reviews.request(GUILD, 1).alert_message_id));
+  assert.ok(alert.content.includes(`<#${thread.id}>`));
+  assert.deepEqual(alert.allowedMentions.parse, []);
+  assert.equal(registration.reviews.request(GUILD, 1).review_sync, 1);
+
+  applicantPermissions.add(PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.SendMessagesInThreads);
+  await registration.reviews.retry();
+  assert.equal(created.filter(({ type }) => type === ChannelType.PrivateThread).length, 1);
+  assert.equal(thread.deliveries.length, 1);
+  assert.equal(parent.deliveries.length, 2);
+  assert.ok(thread.invited.has(String(APPLICANT)));
+  assert.equal(registration.reviews.request(GUILD, 1).review_sync, 0);
+
+  await thread.members.remove(String(APPLICANT));
+  await registration.deny_request(staff, 1, "Round closed.");
+  assert.equal(dms.at(-1).id, APPLICANT);
+  assert.equal(thread.archived && thread.locked, true);
+});
+
+test("trade offers open separate private threads and large trades invite staff after acceptance", async (t) => {
+  const bot = new RPBot(":memory:");
+  await bot.load();
+  t.after(() => bot.close());
+  const { created, rawGuild, wrappedGuild } = mockDiscord(t, bot);
+  const trades = bot.get_cog("Trades");
+  const proposer = actor(APPLICANT, wrappedGuild);
+  const recipient = actor(SECOND, wrappedGuild);
+  const reviewer = actor(REVIEWER, wrappedGuild, { roles: [NEUTRAL_ADMIN_ROLE_ID] });
+  const submit = (gives, note) => trades.create_offer(interaction(bot, proposer, wrappedGuild), SECOND, gives, "Grain", note);
+  const [small, large] = await Promise.all([submit("Iron", "Small private note"), submit("A\nB\nC\nD\nE", "Large private note")]);
+  const parents = created.filter(({ name }) => name === "trades");
+  assert.equal(parents.length, 1);
+  const parent = parents[0];
+  const threads = created.filter(({ type }) => type === ChannelType.PrivateThread);
+  assert.equal(threads.length, 2);
+  assert.equal(parent.deliveries.length, 0);
+  for (const thread of threads) {
+    assert.equal(thread.parentId, parent.id);
+    assert.equal(thread.invitable, false);
+    assert.deepEqual([...thread.invited], [String(APPLICANT), String(SECOND)]);
+    assert.deepEqual(thread.deliveries[0].allowedMentions.users, [String(SECOND)]);
+    assert.deepEqual(thread.deliveries[0].components[0].components.find(({ type }) => type === ComponentType.ActionRow)
+      .components.map(({ label }) => label), ["Accept", "Decline", "Cancel"]);
+  }
+  assert.match(JSON.stringify(threads[0].deliveries[0].components), /Small private note/);
+  assert.match(JSON.stringify(threads[1].deliveries[0].components), /Large private note/);
+
+  const click = (action, id, user) => bot.components.route({
+    customId: `tcr:trade:${action}:${id}`,
+    isModalSubmit: () => false, isMessageComponent: () => true, isStringSelectMenu: () => false,
+  }, interaction(bot, user, wrappedGuild), bot.dynamicItems);
+  await click("a", small, actor(OUTSIDER, wrappedGuild));
+  assert.equal((await trades.offer(GUILD, small)).status, "open");
+  await click("a", small, recipient);
+  assert.equal((await trades.offer(GUILD, small)).status, "completed");
+  assert.equal(threads[0].archived && threads[0].locked, true);
+  await click("a", large, recipient);
+  assert.equal((await trades.offer(GUILD, large)).status, "accepted");
+  assert.ok(threads[1].invited.has(String(REVIEWER)));
+  assert.ok(!threads[1].invited.has(String(OUTSIDER)));
+  const review = (await threads[1].messages.fetch()).first();
+  assert.deepEqual(review.components[0].components.find(({ type }) => type === ComponentType.ActionRow)
+    .components.map(({ custom_id }) => custom_id), [`tcr:trade:f:${large}`, `tcr:trade:r:${large}`]);
+  assert.deepEqual(parent.deliveries[0].allowedMentions.roles, [NEUTRAL_ADMIN_ROLE_ID]);
+  assert.match(parent.deliveries[0].content, /Admin → Trades → Review/);
+  assert.doesNotMatch(parent.deliveries[0].content, /Grain|private note|<@\d/);
+  await click("f", large, proposer);
+  assert.equal((await trades.offer(GUILD, large)).status, "accepted");
+  await click("f", large, reviewer);
+  assert.equal((await trades.offer(GUILD, large)).status, "completed");
+  assert.equal(threads[1].archived && threads[1].locked, true);
+  assert.ok(!review.components[0].components.some(({ type }) => type === ComponentType.ActionRow));
+  assert.match((await parent.messages.fetch()).first().content, /has been closed/);
+
+  const formerReviewer = rawGuild.members.cache.get(String(REVIEWER));
+  formerReviewer.roles.cache.delete(NEUTRAL_ADMIN_ROLE_ID);
+  await trades.threads.checkReviewer(rawGuild, String(REVIEWER), formerReviewer);
+  assert.ok(!threads[1].invited.has(String(REVIEWER)));
+  assert.equal(threads[1].archived && threads[1].locked, true);
+});
+
+test("a trade can be accepted before its thread is available and retried without repeating the staff alert", async (t) => {
+  const bot = new RPBot(":memory:");
+  await bot.load();
+  t.after(() => bot.close());
+  const { created, rawGuild, wrappedGuild } = mockDiscord(t, bot);
+  const parent = await rawGuild.channels.create({ name: "exchange", type: ChannelType.GuildText });
+  const permissions = new PermissionsBitField(PermissionsBitField.All).remove(PermissionFlagsBits.Administrator,
+    PermissionFlagsBits.CreatePrivateThreads);
+  parent.permissionsFor = ({ id }) => id === BOT ? permissions : new PermissionsBitField(PermissionsBitField.All);
+  t.mock.method(console, "warn", () => {});
+  const trades = bot.get_cog("Trades");
+  bot.db.execute("INSERT INTO trades_settings (guild_id, channel_id, large_threshold) VALUES (?, ?, 1)", [GUILD, BigInt(parent.id)]);
+  const id = await trades.create_offer(interaction(bot, actor(APPLICANT, wrappedGuild), wrappedGuild), SECOND, "Iron", "Grain", "Private terms");
+  await trades.button_action(interaction(bot, actor(SECOND, wrappedGuild), wrappedGuild), "a", id);
+  assert.equal(created.filter(({ type }) => type === ChannelType.PrivateThread).length, 0);
+  assert.equal(parent.deliveries.length, 1);
+  assert.equal((await trades.offer(GUILD, id)).thread_sync, 1);
+  permissions.add(PermissionFlagsBits.CreatePrivateThreads);
+  await trades.threads.retry();
+  const thread = created.find(({ type }) => type === ChannelType.PrivateThread);
+  assert.equal(thread.parentId, parent.id);
+  assert.deepEqual([...thread.invited], [String(APPLICANT), String(SECOND), String(REVIEWER)]);
+  assert.equal(parent.deliveries.length, 1);
+  assert.ok((await parent.messages.fetch()).first().content.includes(`<#${thread.id}>`));
+  assert.equal((await trades.offer(GUILD, id)).thread_sync, 0);
+
+  bot.db.execute("UPDATE trades_offers SET channel_id = NULL, message_id = NULL, thread_sync = 1 WHERE id = ?", [id]);
+  await trades.threads.retry();
+  assert.equal(created.filter(({ type }) => type === ChannelType.PrivateThread).length, 1);
+  assert.equal(thread.deliveries.length, 1);
+  assert.equal(parent.deliveries.length, 1);
+  assert.equal((await trades.offer(GUILD, id)).thread_sync, 0);
+
+  const expiring = await trades.create_offer(
+    interaction(bot, actor(APPLICANT, wrappedGuild), wrappedGuild), SECOND, "Tools", "Wood", "",
+  );
+  await trades.on_expire_timer({ guild_id: GUILD, payload: { offer_id: expiring } });
+  const expired = created.find(({ name }) => name === `Trade offer #${expiring}`);
+  assert.equal((await trades.offer(GUILD, expiring)).status, "expired");
+  assert.equal(expired.archived && expired.locked, true);
 });
 
 test("RP logs reuse staff channels, recreate deleted destinations, and withhold entries from public channels", async (t) => {
