@@ -88,3 +88,29 @@ export function sessionView(title, body, { rows = [], media, owner } = {}) {
   ));
   return view;
 }
+
+export async function chooseRPPanel(interaction, panels, open, title) {
+  if (panels.length === 1) return open(interaction, panels[0], false);
+  const pageSize = 25;
+  const owner = interaction.user.id;
+  const guildId = interaction.guild_id;
+  const show = async (current, page, edit) => {
+    const options = panels.slice(page * pageSize, (page + 1) * pageSize);
+    const select = new ui.Select({
+      placeholder: "Choose an RP", min_values: 1, max_values: 1,
+      options: options.map(({ key, title }) => ({ value: key, label: (title || key).slice(0, 100) })),
+    });
+    select.callback = async (click, [key]) => {
+      const panel = options.find((option) => option.key === key);
+      if (panel) await open(click, panel, true);
+    };
+    const navigation = [];
+    if (page > 0) navigation.push(sessionButton("Previous", (click) => show(click, page - 1, true)));
+    if ((page + 1) * pageSize < panels.length) navigation.push(sessionButton("Next", (click) => show(click, page + 1, true)));
+    const view = sessionView(title, "Choose which RP to open.", { rows: [[select], ...(navigation.length ? [navigation] : [])] });
+    view.interaction_check = (click) => click.guild_id === guildId && click.user.id === owner;
+    if (edit) await current.response.edit_message({ view });
+    else await current.response.send_message({ view, ephemeral: true });
+  };
+  await show(interaction, 0, false);
+}

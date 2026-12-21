@@ -10,7 +10,7 @@ Use `bot.db.execute`, `fetchone`, `fetchall`, `fetchval`, and `transaction` for 
 
 ## Commands and components
 
-Set `commandGroup` and `slashCommands` on the feature class to define its menu category and actions. Actions without a permission go in `/rp`. Use `"staff"` for bot admins, Discord server admins, and Neutral Admins, or `"admin"` for bot admins and members with Administrator or Manage Server. Both permissions put the action in `/admin`. Review buttons and modals check the permissions needed for their callbacks.
+Set `commandGroup` and `slashCommands` on the feature class to define its menu category and actions. Actions without a permission go in `/rp`. Use `"staff"` or `"admin"` to put an action in `/admin`. Both accept bot admins, members with Discord Administrator or Manage Server, and Neutral Admins. Review buttons and modals check the permissions needed for their callbacks.
 
 Each entry specifies a name, description, method, options, and optional permission. Discord registers only the two menu commands.
 

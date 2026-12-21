@@ -757,7 +757,10 @@ export class Registration extends commands.GroupCog {
     const text = await this.t(gid, "submitted_msg");
     await this.say(interaction, thread ? text + "\nDiscussion: <#" + thread + ">." :
       "Application #" + result.id + " is saved. The bot will retry Discord delivery. Check Registration → Status for updates.");
-    await this.bot.events.publish("registration_submitted", gid, { user_id: uid, request_id: result.id, choices });
+    await this.bot.events.publish("registration_submitted", gid, {
+      user_id: uid, request_id: result.id, choices,
+      reviewNotified: Boolean(this.reviews.request(gid, result.id).alert_message_id),
+    });
     log.info("Application %s submitted in guild %s (thread %s)", result.id, gid, thread);
   }
 

@@ -112,6 +112,7 @@ export class Progress extends commands.GroupCog {
     description: "RP progress tracks and timelines",
   };
   static slashCommands = [
+    { name: "rp_progress", description: "See the current RP day, progress bar, and phases", method: "rpProgress" },
     {
       name: "view",
       description: "See your full progress (only you can see this)",
@@ -542,6 +543,9 @@ ${asText(theme.EMOJI["timer"])} ${asText(await this.t(gid, "view_surprise_note")
       });
     };
     await guarded(interaction, run);
+  }
+  async rpProgress(interaction) {
+    await this.bot.get_cog("Clock").openPlayerProgress(interaction);
   }
   async timeline(interaction, track = null) {
     const run = async () => {

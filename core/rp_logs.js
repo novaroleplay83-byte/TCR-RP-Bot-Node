@@ -1,10 +1,10 @@
 import { ChannelType, OverwriteType, PermissionFlagsBits } from "discord.js";
 import { fetchChannel, KeyedQueue, namedTextChannel } from "./discord_channels.js";
 import { neutralRoleId } from "./perms.js";
+import { NO_MENTIONS, reviewMentions } from "./private_threads.js";
 
 const view = PermissionFlagsBits.ViewChannel;
 const history = PermissionFlagsBits.ReadMessageHistory;
-const noMentions = { parse: [], repliedUser: false };
 
 export async function staffLogChannel(bot, guild, name, { configuredId, files = false } = {}) {
   const roles = guild.roles.cache;
@@ -88,18 +88,25 @@ export class RPLogs {
   start() {
     for (const [name, events] of Object.entries(logEntries)) {
       for (const [event, format] of Object.entries(events)) {
-        this.bot.events.subscribe(event, ({ guild_id, data }) => this.enqueue(guild_id, name, format(data)), { owner: this });
+        this.bot.events.subscribe(event, ({ guild_id, data }) =>
+          this.enqueue(guild_id, name, format(data), !data.reviewNotified), { owner: this });
       }
     }
   }
 
-  enqueue(guildId, name, content) {
+  enqueue(guildId, name, content, notify) {
     const guild = this.bot.guilds.cache.get(String(guildId));
     if (!guild?.available) return;
     const deliver = this.queue.run(guildId, async () => {
       const configuredId = this.bot.db.fetchval("SELECT log_channel_id FROM guild_settings WHERE guild_id = ?", [guildId]);
       const channel = await staffLogChannel(this.bot, guild, name, { configuredId });
-      await channel.send({ content, allowedMentions: noMentions });
+      if (notify) {
+        for (const { mention, allowedMentions } of await reviewMentions(this.bot, guild, channel)) {
+          await channel.send({ content: [mention, content].filter(Boolean).join(" "), allowedMentions });
+        }
+      } else {
+        await channel.send({ content, allowedMentions: NO_MENTIONS });
+      }
     }).catch((error) => console.warn("Could not write %s in guild %s: %s", name, guildId, error.message));
     this.pending.add(deliver);
     void deliver.then(() => this.pending.delete(deliver));

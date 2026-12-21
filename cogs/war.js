@@ -25,7 +25,7 @@ import {
 } from "../ui/war_ui.js";
 import { commands } from "../runtime/discord.js";
 import { discord } from "../runtime/discord.js";
-import { is_admin, is_staff, neutralReviewMention } from "../core/perms.js";
+import { is_staff, neutralReviewMention } from "../core/perms.js";
 import { ui } from "../runtime/discord.js";
 
 /**
@@ -468,17 +468,21 @@ export class War extends commands.GroupCog {
         [gid, kind, visibility, party_a.id, party_b.id, interaction.user.id, summary, unixTime()],
       );
     });
-    this.bot.events.publish_nowait("diplomacy_submitted", gid, { itemId: item_id });
     const posted = await this._post_review(interaction.guild, await this.item(gid, item_id), cfg);
+    let alert;
     if (!posted) {
       const roles = this.bot.guilds.cache.get(String(gid))?.roles.cache;
       const { mention, allowedMentions } = await neutralReviewMention(this.db, gid, roles);
       try {
-        await interaction.channel?.send(`${mention} A request is awaiting staff review in **Admin → Diplomacy**.`, { allowed_mentions: allowedMentions });
+        alert = await interaction.channel?.send(`${mention} A request is awaiting staff review in **Admin → Diplomacy**.`, { allowed_mentions: allowedMentions });
       } catch (error) {
         log.warning("Could not notify staff of diplomacy request %s: %s", item_id, error.message);
       }
     }
+    const message = posted ?? alert;
+    this.bot.events.publish_nowait("diplomacy_submitted", gid, {
+      itemId: item_id, reviewNotified: Boolean(message?.raw?.mentions?.roles?.size),
+    });
     await notice(interaction, await this.t(gid, posted ? "submitted" : "submitted_queue"));
     return item_id;
   }
@@ -533,7 +537,7 @@ export class War extends commands.GroupCog {
       );
       const current = await this.item(item.guild_id, item.id);
       if (current.status !== "pending") await this._close_review(guild, current, `Decision: ${current.status}`);
-      return msg.id;
+      return msg;
     } catch (error) {
       log.warning("Could not post review for item %s: %s", item.id, error.message);
       return null;
@@ -860,7 +864,7 @@ ${row.surprise ? "Surprise attack\n" : ""}${row.cooldown_until && row.status !==
     ceasefire_hours = null,
   ) {
     const run = async () => {
-      if (!is_admin(interaction.user)) {
+      if (!await is_staff(this.db, interaction.user)) {
         throw new WarError(await this.t(interaction.guild_id || 0, "not_admin"));
       }
       const gid = interaction.guild_id || 0;
@@ -890,7 +894,7 @@ ${row.surprise ? "Surprise attack\n" : ""}${row.cooldown_until && row.status !==
   async end(interaction, item_id, reason = null) {
     const run = async () => {
       let ch;
-      if (!is_admin(interaction.user)) {
+      if (!await is_staff(this.db, interaction.user)) {
         throw new WarError(
           await this.t(interaction.guild_id || 0, "not_admin"),
         );

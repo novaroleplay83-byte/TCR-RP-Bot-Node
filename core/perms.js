@@ -21,6 +21,9 @@ export async function get_neutral_role_id(db, guild_id) {
 }
 
 export async function set_neutral_role_id(db, guild_id, role_id) {
+  if (String(role_id) === String(guild_id)) {
+    throw new NotAuthorized("Choose a dedicated Neutral Admin role.");
+  }
   db.execute(
     "INSERT INTO guild_settings (guild_id, neutral_admin_role_id) VALUES (?, ?) ON CONFLICT(guild_id) DO UPDATE SET neutral_admin_role_id = excluded.neutral_admin_role_id",
     [guild_id, role_id],
@@ -29,7 +32,8 @@ export async function set_neutral_role_id(db, guild_id, role_id) {
 
 export async function neutralRoleId(db, guild_id, roles) {
   if (roles?.has(NEUTRAL_ADMIN_ROLE_ID)) return NEUTRAL_ADMIN_ROLE_ID;
-  return String(await get_neutral_role_id(db, guild_id) ?? NEUTRAL_ADMIN_ROLE_ID);
+  const configured = await get_neutral_role_id(db, guild_id);
+  return String(configured === null || String(configured) === String(guild_id) ? NEUTRAL_ADMIN_ROLE_ID : configured);
 }
 
 export async function neutralReviewMention(db, guild_id, roles) {
@@ -39,22 +43,14 @@ export async function neutralReviewMention(db, guild_id, roles) {
 
 export async function is_neutral_admin(db, member) {
   if (!discord.Member.matches(member) || !member.guild) return false;
-  const configured = await get_neutral_role_id(db, member.guild.id);
-  const roleId = member.guild.get_role?.(NEUTRAL_ADMIN_ROLE_ID) ? NEUTRAL_ADMIN_ROLE_ID : String(configured ?? NEUTRAL_ADMIN_ROLE_ID);
-  return member.roles?.some((role) => String(role.id) === NEUTRAL_ADMIN_ROLE_ID || String(role.id) === roleId) ?? false;
+  if (member.roles?.some((role) => String(role.id) === NEUTRAL_ADMIN_ROLE_ID)) return true;
+  if (member.guild.get_role?.(NEUTRAL_ADMIN_ROLE_ID)) return false;
+  const roleId = await neutralRoleId(db, member.guild.id);
+  return member.roles?.some((role) => String(role.id) === roleId) ?? false;
 }
 
 export async function is_staff(db, member) {
   return is_admin(member) || await is_neutral_admin(db, member);
-}
-
-export function admin_only() {
-  return app_commands.check(async (interaction) => {
-    if (!interaction.guild || !is_admin(interaction.user)) {
-      throw new NotAuthorized("This command is for server admins only.");
-    }
-    return true;
-  });
 }
 
 export function staff_only() {
@@ -68,6 +64,5 @@ export function staff_only() {
 
 export async function requireCommandAccess(interaction, permission) {
   if (!interaction.guild_id) throw new NotAuthorized("Use this command in a server.");
-  if (permission === "admin") await admin_only().predicate(interaction);
-  if (permission === "staff") await staff_only().predicate(interaction);
+  if (permission === "admin" || permission === "staff") await staff_only().predicate(interaction);
 }

@@ -2,7 +2,7 @@ import { ChannelType, Events } from "discord.js";
 import { fetchChannel, KeyedQueue, namedTextChannel } from "./discord_channels.js";
 import { is_staff } from "./perms.js";
 import {
-  NO_MENTIONS, THREAD_ACCESS, THREAD_BOT_ACCESS, closeReviewAlert, findPrivateThread, privateThreadOverwrites,
+  NO_MENTIONS, THREAD_ACCESS, THREAD_BOT_ACCESS, findPrivateThread, privateThreadOverwrites,
   removeThreadMember, syncReviewAlert, threadReviewers,
 } from "./private_threads.js";
 import { member } from "../runtime/discord.js";
@@ -45,6 +45,11 @@ export class TradeThreads {
   }
 
   async retry() {
+    // Offers accepted before the approval step was removed already have both players' consent.
+    const accepted = this.db.fetchall("SELECT * FROM trades_offers WHERE status = 'accepted' ORDER BY id LIMIT 20");
+    for (const offer of accepted) {
+      await this.trades.complete(this.bot.get_guild(offer.guild_id), offer, offer.decided_by);
+    }
     const pending = this.db.fetchall(
       "SELECT guild_id, id FROM trades_offers WHERE thread_sync = 1 ORDER BY thread_attempt_at, id LIMIT 20",
     );
@@ -67,9 +72,7 @@ export class TradeThreads {
       const guild = this.bot.guilds.cache.get(String(guildId));
       if (!guild?.available) return null;
       try {
-        const thread = offer.status === "open" || offer.status === "accepted"
-          ? await this.open(guild, offer)
-          : await this.close(guild, offer);
+        const thread = await this.updateDiscussion(guild, offer);
         this.db.execute("UPDATE trades_offers SET thread_sync = 0 WHERE id = ? AND status = ?", [id, offer.status]);
         return thread?.id ?? null;
       } catch (error) {
@@ -93,7 +96,7 @@ export class TradeThreads {
     return parent;
   }
 
-  async open(guild, offer) {
+  async updateDiscussion(guild, offer) {
     const stored = await fetchChannel(guild, offer.thread_parent_id, ChannelType.GuildText);
     const parent = stored ?? await this.parent(guild, offer.guild_id);
     if (!stored) {
@@ -105,14 +108,13 @@ export class TradeThreads {
     }
     let thread, threadError;
     try {
-      thread = await this.openThread(guild, parent, offer);
+      thread = offer.status === "open"
+        ? await this.openThread(guild, parent, offer)
+        : await this.close(guild, parent, offer);
     } catch (error) {
       threadError = error;
     }
-    if (offer.status === "accepted") {
-      const current = await this.trades.offer(offer.guild_id, offer.id);
-      if (current.status === "accepted") await this.alert(guild, parent, current);
-    }
+    await this.alert(guild, parent, await this.trades.offer(offer.guild_id, offer.id));
     if (threadError) throw threadError;
     return thread;
   }
@@ -137,14 +139,14 @@ export class TradeThreads {
     if (thread.archived) await thread.setArchived(false);
     for (const id of participants) await thread.members.add(id);
     await this.postOffer(thread, offer);
-    if (offer.status === "accepted") await this.inviteReviewers(guild, parent, thread, offer.id, participants);
+    await this.inviteReviewers(guild, parent, thread, offer.id, participants);
     return thread;
   }
 
   async postOffer(thread, offer) {
     if (offer.message_id && offer.status === "open") return;
     const payload = async (notify = false) => this.bot.components.payload({
-      view: await this.trades._offer_view(offer, { thread: true, notify }),
+      view: await this.trades._offer_view(offer, { notify }),
       allowed_mentions: notify ? { ...NO_MENTIONS, users: [String(offer.recipient_id)] } : NO_MENTIONS,
     });
     if (offer.message_id) {
@@ -191,29 +193,23 @@ export class TradeThreads {
     const alertId = await syncReviewAlert(this.bot, guild, parent, {
       messageId: offer.review_alert_id,
       link: offer.channel_id && offer.message_id ? `<#${offer.channel_id}>` : "",
-      summary: `Large trade #${offer.id} is awaiting confirmation in **Admin → Trades → Review**.`,
-      additionalSummary: `Large trade #${offer.id} was accepted. Open **Admin → Trades → Review**.`,
+      summary: `Trade offer #${offer.id}. See the terms and status in **Admin → Trades → Review**.`,
+      additionalSummary: `Review trade #${offer.id} in **Admin → Trades → Review**.`,
       nonce: `ta-${offer.id.toString(36)}`,
+      refresh: true,
     });
-    if (!offer.review_alert_id) {
+    if (alertId !== offer.review_alert_id) {
       this.db.execute("UPDATE trades_offers SET review_alert_id = ? WHERE id = ?", [alertId, offer.id]);
     }
   }
 
-  async close(guild, offer) {
-    const parent = await fetchChannel(guild, offer.thread_parent_id, ChannelType.GuildText);
-    let thread, threadError;
-    try {
-      thread = await fetchChannel(guild, offer.channel_id, ChannelType.PrivateThread);
-      if (!offer.channel_id && parent?.permissionsFor(this.bot.user)?.has(THREAD_BOT_ACCESS)) {
-        thread = await findPrivateThread(parent, threadName(offer.id), this.bot.user.id, offer.created_at, true);
-      }
-      if (thread) await this.closeThread(thread, offer);
-    } catch (error) {
-      threadError = error;
+  async close(guild, parent, offer) {
+    let thread = await fetchChannel(guild, offer.channel_id, ChannelType.PrivateThread);
+    if (!offer.channel_id && parent.permissionsFor(this.bot.user)?.has(THREAD_BOT_ACCESS)) {
+      thread = await findPrivateThread(parent, threadName(offer.id), this.bot.user.id, offer.created_at, true);
+      if (thread) this.db.execute("UPDATE trades_offers SET channel_id = ? WHERE id = ?", [BigInt(thread.id), offer.id]);
     }
-    await closeReviewAlert(parent, offer.review_alert_id, `Trade #${offer.id} has been closed.`);
-    if (threadError) throw threadError;
+    if (thread) await this.closeThread(thread, offer);
     return thread;
   }
 
@@ -223,9 +219,8 @@ export class TradeThreads {
     const messageId = offer.message_id ?? (await this.findOfferMessage(thread, offer.id))?.id;
     if (messageId) {
       try {
-        await thread.messages.edit(String(messageId), this.bot.components.payload({
-          view: await this.trades._offer_view(offer, { thread: true }),
-        }));
+        await thread.messages.edit(String(messageId), this.bot.components.payload({ view: await this.trades._offer_view(offer) }));
+        if (!offer.message_id) this.db.execute("UPDATE trades_offers SET message_id = ? WHERE id = ?", [BigInt(messageId), offer.id]);
       } catch (error) {
         if (error.code !== 10008) throw error;
       }

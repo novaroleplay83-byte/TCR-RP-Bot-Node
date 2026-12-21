@@ -49,13 +49,12 @@ Notes on how the features share data and interact. The offline suite runs with `
 
 1. **Items are free text.** The bot records what each side gives and wants. It does not move items,
    because no inventory system exists yet. Staff (or a future economy cog) must act on `trade_completed`.
-2. **Large trades need staff confirmation.** Threshold is set with `/admin → Trades → Setup (large threshold)`. Accepting
-   a large trade leaves it `accepted`; `/admin → Trades → Confirm` completes it or `/admin → Trades → Reject` refuses it.
+2. **Acceptance completes the trade.** Every offer alerts Neutral Admins. Staff can review offers and their outcomes under `/admin → Trades → Review`.
 3. **Completion publishes `trade_completed`** with both parties and the item lists. Points, profiles and
    inventory can subscribe without the trades cog importing them.
 4. **Expiry is a scheduler timer** (owner `trades`, kind `expire`). It closes only offers still `open`.
    The callback is registered in `cog_load`, so it survives restarts.
-5. **Limits:** 3 open offers per proposer; one open offer per pair; 800 characters per field.
+5. Each proposer can have three open offers, including offers to the same player. Each field supports up to 800 characters.
 6. **Not verified live:** the modal, the persistent accept/decline buttons after a restart, and the channel
    permissions for the trade channel.
 

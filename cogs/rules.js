@@ -1,4 +1,5 @@
 import * as theme from "../core/theme.js";
+import { escapeMarkdown } from "discord.js";
 import {
   IndexError,
   KeyError,
@@ -23,7 +24,8 @@ import {
   TextModal,
   notice,
 } from "../ui/rules_ui.js";
-import { PageContent } from "../core/panel_engine.js";
+import { fill_tokens, PageContent } from "../core/panel_engine.js";
+import { chooseRPPanel } from "../ui/session_ui.js";
 import { app_commands } from "../runtime/discord.js";
 import { commands } from "../runtime/discord.js";
 import { discord } from "../runtime/discord.js";
@@ -71,6 +73,8 @@ export const log = getLogger("tcr.rules");
 export const NAMESPACE = "rules";
 export const MAX_PAGES = 40;
 export const MAX_BODY = 3000;
+const CAMPAIGN_RULE_SECTIONS = new Set(["general", "fight", "mechanics", "trades", "rules"]);
+const SERVER_RULES = "@server";
 export const KEY_RE = RegExp("^[a-z0-9_-]{1,32}$");
 export const MIGRATIONS = [
   "\n    CREATE TABLE rules_settings (\n        guild_id   INTEGER PRIMARY KEY,\n        intro_title TEXT NOT NULL DEFAULT '',\n        intro_body  TEXT NOT NULL DEFAULT '',\n        banner_url  TEXT\n    );\n    CREATE TABLE rules_pages (\n        id       INTEGER PRIMARY KEY AUTOINCREMENT,\n        guild_id INTEGER NOT NULL,\n        key      TEXT    NOT NULL,\n        title    TEXT    NOT NULL DEFAULT '',\n        body     TEXT    NOT NULL DEFAULT '',\n        position INTEGER NOT NULL DEFAULT 0,\n        visible  INTEGER NOT NULL DEFAULT 1,\n        UNIQUE (guild_id, key)\n    );\n    CREATE INDEX rules_pages_order ON rules_pages (guild_id, position);\n    CREATE TABLE rules_texts (\n        guild_id INTEGER NOT NULL,\n        key      TEXT    NOT NULL,\n        value    TEXT    NOT NULL,\n        PRIMARY KEY (guild_id, key)\n    );\n    ",
@@ -129,6 +133,8 @@ export class Rules extends commands.GroupCog {
           type: "String",
           required: true,
           autocomplete: "show_ac",
+          description: "Section key or panel/section (e.g. winter/fight)",
+          max_length: 65,
         },
       ],
     },
@@ -500,19 +506,80 @@ export class Rules extends commands.GroupCog {
     view.add_item(theme.container(...children));
     return view;
   }
-  async list_(interaction) {
-    const view = await this.index_view(interaction.guild);
-    await interaction.response.send_message({ view, ephemeral: true });
+  campaignSections(panel) {
+    const linkedPages = (key) => this.db.fetchall(`
+      SELECT target.* FROM panel_pages source
+      JOIN panel_buttons button ON button.page_id = source.id AND button.visible = 1 AND button.action = 'page'
+      JOIN panel_pages target ON target.panel_id = source.panel_id AND target.key = button.target AND target.visible = 1
+      WHERE source.panel_id = ? AND source.key = ? AND source.visible = 1
+      ORDER BY button.position, button.id
+    `, [panel.id, key]);
+    const sections = linkedPages(panel.home_page).filter(({ key }) => CAMPAIGN_RULE_SECTIONS.has(key));
+    const mechanics = sections.some(({ key }) => key === "mechanics") ? linkedPages("mechanics") : [];
+    return [...new Map([...sections, ...mechanics].map((page) => [page.key, page])).values()];
   }
+
+  async campaignSources(interaction) {
+    const panels = await this.bot.panels.playerPanels(interaction);
+    return panels.map((panel) => ({ ...panel, sections: this.campaignSections(panel) }))
+      .filter(({ sections }) => sections.length);
+  }
+
+  async sendCampaignRules(interaction, panelId, sectionKey, edit) {
+    const panel = (await this.bot.panels.playerPanels(interaction)).find(({ id }) => id === panelId);
+    const sections = panel ? this.campaignSections(panel) : [];
+    const page = sections.find(({ key }) => key === sectionKey);
+    if (!page) throw new app_commands.CheckFailure("This RP rules section is no longer available.");
+    const { guild, user, guild_id: gid } = interaction;
+    const select = new ui.Select({
+      placeholder: "Choose a rules or mechanics section", min_values: 1, max_values: 1,
+      options: sections.map(({ key, title }) => ({ value: key, label: title || key, default: key === page.key })),
+    });
+    select.callback = (click, [key]) => this.sendCampaignRules(click, panelId, key, true);
+    const view = new ui.LayoutView({ timeout: 600 });
+    view.interaction_check = (click) => click.guild_id === gid && click.user.id === user.id;
+    view.add_item(theme.container(
+      theme.text(`-# ${escapeMarkdown(panel.title || panel.key)}\n## ${fill_tokens(page.title || page.key, guild, user)}`),
+      ...(page.body ? [theme.text(fill_tokens(page.body, guild, user))] : []),
+      ...(page.image_url ? [theme.banner(page.image_url)] : []),
+      new ui.ActionRow(select),
+      theme.text(theme.footer(panel.footer)),
+      { accent: panel.accent },
+    ));
+    this.bot.events.publish_nowait("rules_viewed", gid, { user_id: user.id, page_key: page.key, panel_id: panel.id });
+    if (edit) await interaction.response.edit_message({ view });
+    else await interaction.response.send_message({ view, ephemeral: true });
+  }
+
+  async list_(interaction) {
+    const campaigns = await this.campaignSources(interaction);
+    const showServerRules = async (current, edit) => {
+      const view = await this.index_view(current.guild);
+      if (edit) await current.response.edit_message({ view });
+      else await current.response.send_message({ view, ephemeral: true });
+    };
+    if (!campaigns.length) return showServerRules(interaction, false);
+    const hasServerRules = (await this.pages(interaction.guild_id)).length > 0;
+    const sources = hasServerRules ? [{ key: SERVER_RULES, title: "Server rules" }, ...campaigns] : campaigns;
+    await chooseRPPanel(interaction, sources, (current, source, edit) =>
+      source.id === undefined
+        ? showServerRules(current, edit)
+        : this.sendCampaignRules(current, source.id, source.sections[0].key, edit), "Rules and mechanics");
+  }
+
   async show(interaction, page) {
     const gid = interaction.guild_id || 0;
-    const row = await this.page(gid, page.trim().toLowerCase());
+    const key = page.trim().toLowerCase();
+    const row = await this.page(gid, key);
     if (row === null) {
-      throw new RulesError(await this.t(gid, "page_not_found"));
+      const [first, section] = key.split("/");
+      const matches = (await this.campaignSources(interaction)).filter((panel) =>
+        (!section || panel.key === first) && panel.sections.some((item) => item.key === (section || first)));
+      if (!matches.length) throw new RulesError(await this.t(gid, "page_not_found"));
+      return chooseRPPanel(interaction, matches, (current, panel, edit) =>
+        this.sendCampaignRules(current, panel.id, section || first, edit), "Rules and mechanics");
     }
-    if (!hasValue(row["visible"])) {
-      throw new RulesError(await this.t(gid, "page_hidden"));
-    }
+    if (!row.visible) throw new RulesError(await this.t(gid, "page_hidden"));
     this.bot.events.publish_nowait("rules_viewed", gid, {
       user_id: interaction.user.id,
       page_key: row["key"],

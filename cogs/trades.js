@@ -13,7 +13,6 @@ import {
   getLogger,
   getValue,
   hasValue,
-  integer,
   isInstance,
   iterable,
   largest,
@@ -32,7 +31,7 @@ import {
 } from "../ui/trades_ui.js";
 import { commands } from "../runtime/discord.js";
 import { discord } from "../runtime/discord.js";
-import { is_admin, is_staff, neutralReviewMention } from "../core/perms.js";
+import { is_staff } from "../core/perms.js";
 import { ui } from "../runtime/discord.js";
 
 /**
@@ -42,18 +41,16 @@ import { ui } from "../runtime/discord.js";
  *   1. Proposer runs /rp → Trades → Offer <member> (modal: what you give, what you want, note).
  *   2. The bot opens a private thread with Accept / Decline / Cancel buttons for the two players.
  *   3. Only the RECIPIENT can accept or decline. Only the PROPOSER can cancel while it's open.
- *   4. On accept the offer is "accepted" and waits for staff confirmation when the trade is
- *      over the large-trade threshold; otherwise it completes immediately.
- *   5. Staff review large trades with /admin → Trades → Review. Completed trades publish trade_completed.
+ *   4. The recipient's acceptance completes the trade and publishes trade_completed.
+ *   5. Staff are alerted to each offer and can inspect it under /admin → Trades → Review.
  *   6. An offer that is not accepted within the expiry window is closed by a scheduler timer.
  *
  * COMMANDS (group /trade)
  *   Players : offer <member>        - open the offer form
  *             mine                  - your open offers and recent trades (private)
  *             cancel               - choose an open outgoing offer to cancel
- *   Staff   : review                - choose a large trade to confirm or reject (private)
- *             confirm, reject       - open the staff trade queue
- *             setup [channel] [expiry_hours] [large_trade_threshold]   (admin)
+ *   Staff   : review                - browse trade offers and their terms (private)
+ *             setup [channel] [expiry_hours]
  *             text <key>, texts     - edit wording (admin)
  *
  * EVENTS PUBLISHED
@@ -83,7 +80,6 @@ export const NAMESPACE = "trades";
 export const EXPIRE_KIND = "expire";
 export const MAX_OPEN_PER_USER = 3;
 export const DEFAULT_EXPIRY_HOURS = 48;
-export const DEFAULT_LARGE_THRESHOLD = 5;
 export const MAX_TEXT = 800;
 export const MIGRATIONS = [
   "\n    CREATE TABLE trades_settings (\n        guild_id        INTEGER PRIMARY KEY,\n        channel_id      INTEGER,\n        expiry_hours    INTEGER NOT NULL DEFAULT 48,\n        large_threshold INTEGER NOT NULL DEFAULT 5\n    );\n    CREATE TABLE trades_texts (\n        guild_id INTEGER NOT NULL,\n        key      TEXT    NOT NULL,\n        value    TEXT    NOT NULL,\n        PRIMARY KEY (guild_id, key)\n    );\n    CREATE TABLE trades_offers (\n        id             INTEGER PRIMARY KEY AUTOINCREMENT,\n        guild_id       INTEGER NOT NULL,\n        proposer_id    INTEGER NOT NULL,\n        recipient_id   INTEGER NOT NULL,\n        status         TEXT    NOT NULL DEFAULT 'open',\n        gives          TEXT    NOT NULL,\n        wants          TEXT    NOT NULL,\n        note           TEXT    NOT NULL DEFAULT '',\n        large          INTEGER NOT NULL DEFAULT 0,\n        channel_id     INTEGER,\n        message_id     INTEGER,\n        timer_id       INTEGER,\n        created_at     REAL    NOT NULL,\n        decided_at     REAL,\n        decided_by     INTEGER,\n        reason         TEXT\n    );\n    CREATE INDEX trades_offers_user ON trades_offers (guild_id, proposer_id, status);\n    CREATE INDEX trades_offers_status ON trades_offers (guild_id, status);\n    ",
@@ -106,8 +102,6 @@ export const DEFAULT_TEXTS = {
   btn_accept: "Accept",
   btn_decline: "Decline",
   btn_cancel: "Cancel",
-  btn_confirm: "Confirm",
-  btn_reject: "Reject",
   offer_title: "Trade offer #{id}",
   offer_body:
     "{proposer} offers a trade to {recipient}.\n**Gives:** {gives}\n**Wants:** {wants}\n{note}",
@@ -116,7 +110,6 @@ export const DEFAULT_TEXTS = {
   offer_cancelled: "Cancelled by {who}.",
   offer_expired: "Expired: nobody accepted this offer in time.",
   offer_completed: "Trade complete. Both sides have agreed.",
-  offer_waiting_staff: "Waiting for staff to confirm this large trade.",
   offer_rejected: "A staff member rejected this trade. Reason: {reason}",
   not_recipient:
     "Only the person you offered the trade to can accept or decline it.",
@@ -137,7 +130,6 @@ export const DEFAULT_TEXTS = {
   text_saved: "Text `{key}` saved.",
   text_reset: "Text `{key}` reset to its default.",
   unknown_text: "Unknown key. Use `/admin → Trades → List wording keys` to list keys.",
-  large_note: "Large trade: staff confirmation required.",
   completed_public: "{proposer} and {recipient} completed a trade (#{id}).",
 };
 export class Trades extends commands.GroupCog {
@@ -171,26 +163,13 @@ export class Trades extends commands.GroupCog {
     },
     {
       name: "review",
-      description: "Large trades waiting for staff confirmation (staff)",
+      description: "Review trade offers, terms, and outcomes",
       method: "review",
       permission: "staff",
     },
     {
-      name: "confirm",
-      description: "Complete an accepted large trade (admin)",
-      method: "confirm",
-      permission: "staff",
-    },
-    {
-      name: "reject",
-      description: "Refuse an accepted large trade (admin)",
-      method: "reject",
-      permission: "staff",
-    },
-    {
       name: "setup",
-      description:
-        "Trade channel, expiry hours and large-trade threshold (admin)",
+      description: "Configure the trade channel and offer expiry",
       method: "setup_cmd",
       permission: "admin",
       options: [
@@ -201,13 +180,6 @@ export class Trades extends commands.GroupCog {
           required: false,
           min_value: 1,
           max_value: 720,
-        },
-        {
-          name: "large_threshold",
-          type: "Integer",
-          required: false,
-          min_value: 1,
-          max_value: 50,
         },
       ],
     },
@@ -347,16 +319,13 @@ export class Trades extends commands.GroupCog {
     await this._check_new_offer(gid, proposer.id, recipient_id);
     await interaction.response.defer({ ephemeral: true });
     const cfg = await this.settings(gid);
-    const large =
-      lengthOf(give_items) >= cfg["large_threshold"] ||
-      lengthOf(want_items) >= cfg["large_threshold"];
     const tooMany = await this.t(gid, "too_many_open", { max: MAX_OPEN_PER_USER });
     const offer_id = this.db.transaction(() => {
       if (this.openOfferCount(gid, proposer.id) >= MAX_OPEN_PER_USER) throw new TradeError(tooMany);
       const createdAt = unixTime();
       const id = this.db.execute(
-        "INSERT INTO trades_offers (guild_id, proposer_id, recipient_id, gives, wants, note, large, created_at, thread_sync) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)",
-        [gid, proposer.id, recipient_id, give_items.join("\n"), want_items.join("\n"), (note || "").trim(), integer(large), createdAt],
+        "INSERT INTO trades_offers (guild_id, proposer_id, recipient_id, gives, wants, note, created_at, thread_sync) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
+        [gid, proposer.id, recipient_id, give_items.join("\n"), want_items.join("\n"), (note || "").trim(), createdAt],
       );
       const timerId = this.bot.scheduler.schedule(gid, NAMESPACE, EXPIRE_KIND, {
         at: createdAt + (cfg.expiry_hours || DEFAULT_EXPIRY_HOURS) * 3600, payload: { offer_id: id },
@@ -369,13 +338,13 @@ export class Trades extends commands.GroupCog {
       offer_id,
       proposer_id: proposer.id,
       recipient_id,
+      reviewNotified: Boolean((await this.offer(gid, offer_id)).review_alert_id),
     });
     const submitted = await this.t(gid, thread ? "submitted" : "submitted_private");
     await notice(interaction, thread ? `${submitted}\nOpen <#${thread}> to discuss the trade.` : submitted);
     return offer_id;
   }
-  /** Render an offer. Buttons appear only while it is open or accepted-and-waiting. */
-  async _offer_view(o, { thread = false, notify = false } = {}) {
+  async _offer_view(o, { notify = false } = {}) {
     const { guild_id: gid, id: offer_id } = o;
     const children = [
       theme.text(
@@ -392,9 +361,6 @@ export class Trades extends commands.GroupCog {
       ),
     ];
     if (notify) children.splice(1, 0, theme.text(`<@${o.recipient_id}> You received a trade offer.`));
-    if (hasValue(o["large"])) {
-      children.push(theme.text(await this.t(gid, "large_note")));
-    }
     if (o["status"] === "open") {
       children.push(
         row(
@@ -417,13 +383,7 @@ export class Trades extends commands.GroupCog {
           `**Status:** ${asText(o["status"].replace(/\b\p{L}/gu, (letter) => letter.toUpperCase()))}`,
         ),
       );
-      if (thread && o.status === "accepted" && o.large) {
-        children.push(row(
-          new TradeButton("f", offer_id, { label: await this.t(gid, "btn_confirm"), emoji: "✅" }),
-          new TradeButton("r", offer_id, { label: await this.t(gid, "btn_reject"), emoji: "❌" }),
-        ));
-      }
-      if (thread && o.status === "rejected") {
+      if (o.status === "rejected") {
         children.push(theme.text(await this.t(gid, "offer_rejected", { reason: o.reason || "-" })));
       }
     }
@@ -513,7 +473,8 @@ export class Trades extends commands.GroupCog {
       );
       return;
     }
-    await this._accept(interaction, o, user_id);
+    await this.complete(interaction.guild, o, user_id);
+    await notice(interaction, await this.t(gid, "offer_completed"));
   }
   async _finish_cancel(interaction, o, by, new_status, wording) {
     const gid = o["guild_id"];
@@ -532,43 +493,17 @@ export class Trades extends commands.GroupCog {
       await this.t(gid, wording, { who: interaction.user.mention }),
     );
   }
-  async _accept(interaction, o, by) {
-    let updated;
+  async complete(guild, o, by) {
     const gid = o["guild_id"];
-    if (hasValue(o["large"])) {
-      updated = await this._set_status(gid, o["id"], "open", "accepted", {
-        by,
-      });
-      await this._cancel_timer(o);
-      await this._refresh_message(interaction.guild, updated);
-      if (!updated.thread_sync && !updated.thread_parent_id) {
-        const rawGuild = this.bot.guilds.cache.get(String(gid));
-        const { mention, allowedMentions } = await neutralReviewMention(this.db, gid, rawGuild?.roles.cache);
-        try {
-          const channel = interaction.guild.get_channel(o.channel_id) ?? interaction.channel;
-          await channel?.send(`${mention} A large trade is awaiting confirmation in **Admin → Trades**.`, { allowed_mentions: allowedMentions });
-        } catch (error) {
-          log.warning("Could not notify staff of trade %s: %s", o.id, error.message);
-        }
-      }
-      await notice(interaction, await this.t(gid, "offer_waiting_staff"));
-      return;
-    }
-    await this._complete(interaction, o, by);
-    await notice(interaction, await this.t(gid, "offer_completed"));
-  }
-  async _complete(interaction, o, by) {
-    const gid = o["guild_id"];
-    const expected = hasValue(o["large"]) ? "accepted" : "open";
     const updated = await this._set_status(
       gid,
       o["id"],
-      expected,
+      o.status,
       "completed",
       { by },
     );
     await this._cancel_timer(o);
-    await this._refresh_message(interaction.guild, updated);
+    await this._refresh_message(guild, updated);
     await this.bot.events.publish("trade_completed", gid, {
       offer_id: o["id"],
       proposer_id: o["proposer_id"],
@@ -577,53 +512,7 @@ export class Trades extends commands.GroupCog {
       wants: splitLimited(o["wants"], "\n"),
     });
   }
-  /** Staff (Admin or Neutral Admin) complete an accepted large trade. The recipient must accept first. */
-  async staff_confirm(interaction, offer_id) {
-    const gid = interaction.guild_id || 0;
-    if (!hasValue(await is_staff(this.db, interaction.user))) {
-      throw new TradeError(await this.t(gid, "not_staff"));
-    }
-    const o = await this.offer(gid, offer_id);
-    if (o["status"] !== "accepted" || !o.large) {
-      throw new TradeError(await this.t(gid, "not_open"));
-    }
-    await interaction.response.defer({ ephemeral: true });
-    await this._complete(interaction, o, interaction.user.id);
-    await notice(
-      interaction,
-      `Trade #${asText(offer_id)} confirmed and completed.`,
-    );
-  }
-  async staff_reject(interaction, offer_id, reason) {
-    const gid = interaction.guild_id || 0;
-    if (!hasValue(await is_staff(this.db, interaction.user))) {
-      throw new TradeError(await this.t(gid, "not_staff"));
-    }
-    const o = await this.offer(gid, offer_id);
-    if (o["status"] !== "accepted" || !o.large) {
-      throw new TradeError(await this.t(gid, "not_open"));
-    }
-    await interaction.response.defer({ ephemeral: true });
-    const updated = await this._set_status(
-      gid,
-      offer_id,
-      "accepted",
-      "rejected",
-      { by: interaction.user.id, reason: reason.trim() },
-    );
-    await this._cancel_timer(o);
-    await this._refresh_message(interaction.guild, updated);
-    await this.bot.events.publish("trade_cancelled", gid, {
-      offer_id,
-      by_user_id: interaction.user.id,
-      reason: "rejected",
-    });
-    await notice(
-      interaction,
-      await this.t(gid, "offer_rejected", { reason: reason.trim() || "-" }),
-    );
-  }
-  /** Scheduler callback. Closes an offer nobody accepted in time. Accepted offers are left alone. */
+  /** Scheduler callback. Closes an offer nobody accepted in time. */
   async on_expire_timer(timer) {
     const offer_id = getValue(timer.payload, "offer_id");
     const gid = timer.guild_id;
@@ -669,7 +558,7 @@ export class Trades extends commands.GroupCog {
     const [filter, params, order] = {
       mine: ["(proposer_id = ? OR recipient_id = ?)", [uid, uid], "CASE WHEN status IN ('open', 'accepted') THEN 0 ELSE 1 END, id DESC"],
       cancel: ["proposer_id = ? AND status = 'open'", [uid], "id DESC"],
-      review: ["status = 'accepted' AND large = 1", [], "id"],
+      review: ["1 = 1", [], "id DESC"],
     }[mode];
     return this.db.fetchall(
       `SELECT * FROM trades_offers WHERE guild_id = ? AND ${filter} ORDER BY ${order} LIMIT ? OFFSET ?`,
@@ -686,22 +575,13 @@ export class Trades extends commands.GroupCog {
   async review(interaction) {
     await new TradeBrowser(this, interaction, "review").show(interaction);
   }
-  async confirm(interaction, offer_id) {
-    if (offer_id === undefined) return await this.review(interaction);
-    await guarded(interaction, () => this.staff_confirm(interaction, offer_id));
-  }
-  async reject(interaction, offer_id, reason = null) {
-    if (offer_id === undefined) return await this.review(interaction);
-    await guarded(interaction, () => this.staff_reject(interaction, offer_id, reason || ""));
-  }
   async setup_cmd(
     interaction,
     channel = null,
     expiry_hours = null,
-    large_threshold = null,
   ) {
     const run = async () => {
-      if (!hasValue(is_admin(interaction.user))) {
+      if (!await is_staff(this.db, interaction.user)) {
         throw new TradeError(
           await this.t(interaction.guild_id || 0, "not_admin"),
         );
@@ -722,12 +602,6 @@ export class Trades extends commands.GroupCog {
         this.db.execute(
           "UPDATE trades_settings SET expiry_hours = ? WHERE guild_id = ?",
           [expiry_hours, gid],
-        );
-      }
-      if (large_threshold !== null) {
-        this.db.execute(
-          "UPDATE trades_settings SET large_threshold = ? WHERE guild_id = ?",
-          [large_threshold, gid],
         );
       }
       await notice(interaction, await this.t(gid, "setup_saved"));

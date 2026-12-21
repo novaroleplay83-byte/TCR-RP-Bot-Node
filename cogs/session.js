@@ -3,7 +3,8 @@ import { openPlayerAction } from "../core/command_menu.js";
 import { namedTextChannel } from "../core/discord_channels.js";
 import { mapImageFormat, renderMapVideo } from "../core/map_video.js";
 import { MAX_BODY, MAX_BUTTONS_PER_PAGE, PanelError } from "../core/panel_engine.js";
-import { is_staff, neutralReviewMention, neutralRoleId, requireCommandAccess } from "../core/perms.js";
+import { is_staff, neutralRoleId, requireCommandAccess } from "../core/perms.js";
+import { reviewMentions } from "../core/private_threads.js";
 import { staffLogChannel } from "../core/rp_logs.js";
 import { banner } from "../core/theme.js";
 import { app_commands, discord, member, ui } from "../runtime/discord.js";
@@ -501,6 +502,33 @@ export class Session {
     return invited;
   }
 
+  async notifyDiscussion(parent, guildId, thread, players, reviewers, summary) {
+    const invitees = [...players, ...reviewers];
+    const roleId = await neutralRoleId(this.db, guildId, parent.guild.roles.cache);
+    const roleMembers = parent.guild.roles.cache.get(roleId)?.members;
+    const [primary, ...additional] = await reviewMentions(this.bot, parent.guild, parent, { guildId, invitees });
+    for (let offset = 0; offset < players.length; offset += TICKET_MENTIONS_PER_MESSAGE) {
+      const users = players.slice(offset, offset + TICKET_MENTIONS_PER_MESSAGE);
+      const tags = users.map((id) => `<@${id}>`).join(" ");
+      const roles = offset === 0 ? primary.allowedMentions.roles : undefined;
+      await thread.send({
+        content: offset === 0
+          ? [roles?.length ? primary.mention : "", tags, summary].filter(Boolean).join(" ")
+          : `${tags} Invited to this court-martial ticket.`,
+        allowedMentions: { parse: [], ...(roles && { roles }), users, repliedUser: false },
+      });
+    }
+    for (const { allowedMentions } of [primary, ...additional]) {
+      const users = (allowedMentions.users ?? []).filter((id) => !players.includes(id));
+      if (!users.length) continue;
+      await thread.send({
+        content: `${users.map((id) => `<@${id}>`).join(" ")} ${summary}`,
+        allowedMentions: { ...allowedMentions, users },
+      });
+    }
+    return invitees.some((id) => roleMembers?.has(id));
+  }
+
   async discardDiscussion(thread) {
     if (!thread) return;
     try {
@@ -541,17 +569,14 @@ export class Session {
       for (const id of players) await thread.members.add(id);
       // A Neutral Admin who cannot be added must not block the players: staff can still decide from Admin → Diplomacy.
       reviewers = await this.inviteDiscussionReviewers(thread, candidates);
-      const { mention, allowedMentions } = await neutralReviewMention(this.db, interaction.guild_id, parent.guild.roles?.cache);
       const item = await war.item(interaction.guild_id, itemId);
       item.cooldown_until = now() + Number(minutes) * 60;
-      await thread.send({
-        content: `${mention} ${players.map((id) => `<@${id}>`).join(" ")} A **${title.toLowerCase()}** request is awaiting review.` +
-          (reviewers.length ? "" : "\nNo Neutral Admin could be added here. Staff can decide this under **Admin → Diplomacy**."),
-        allowedMentions: { ...allowedMentions, users: players },
-      });
+      const reviewNotified = await this.notifyDiscussion(parent, interaction.guild_id, thread, players, reviewers,
+        `A **${title.toLowerCase()}** request is awaiting review.` +
+          (reviewers.length ? "" : "\nNo Neutral Admin could be added here. Staff can decide this under **Admin → Diplomacy**."));
       const review = await thread.send(this.bot.components.payload({ view: await war.review_view(item) }));
       war.finishProcedure(item, BigInt(thread.id), BigInt(review.id));
-      this.bot.events.publish_nowait("diplomacy_submitted", interaction.guild_id, { itemId });
+      this.bot.events.publish_nowait("diplomacy_submitted", interaction.guild_id, { itemId, reviewNotified });
     } catch (error) {
       if (itemId) this.db.execute("DELETE FROM war_items WHERE id = ? AND status = 'opening'", [itemId]);
       await this.discardDiscussion(thread);
@@ -608,7 +633,7 @@ export class Session {
     const lock = `${guildId}:${opener}`;
     if (this.openingThreads.has(lock)) throw new Failure("Your private discussion is already being opened.");
     this.openingThreads.add(lock);
-    let thread, reviewers;
+    let thread, reviewers, reviewNotified;
     try {
       await interaction.response.defer({ ephemeral: true });
       const source = await this.textChannel(interaction, sourceChannel);
@@ -622,15 +647,7 @@ export class Session {
       thread = await parent.threads.create({ name: "Court-martial", type: ChannelType.PrivateThread, invitable: false });
       for (const id of players) await thread.members.add(id);
       reviewers = await this.inviteDiscussionReviewers(thread, candidates);
-      const { mention, allowedMentions } = await neutralReviewMention(this.db, guildId, parent.guild.roles?.cache);
-      for (let offset = 0; offset < players.length; offset += TICKET_MENTIONS_PER_MESSAGE) {
-        const users = players.slice(offset, offset + TICKET_MENTIONS_PER_MESSAGE);
-        const tags = users.map((id) => `<@${id}>`).join(" ");
-        await thread.send({
-          content: offset === 0 ? `${mention} ${tags} A **court-martial ticket** has been opened.` : `${tags} Invited to this court-martial ticket.`,
-          allowedMentions: { ...allowedMentions, roles: offset === 0 ? allowedMentions.roles : [], users },
-        });
-      }
+      reviewNotified = await this.notifyDiscussion(parent, guildId, thread, players, reviewers, "A **court-martial ticket** has been opened.");
       await thread.send(this.bot.components.payload({ view: sessionView("Court-martial request", notes) }));
       await staffLogChannel(this.bot, parent.guild, "transcripts", { files: true }).catch((error) => {
         console.warn("Could not provision the transcript channel in guild %s: %s", guildId, error.message);
@@ -643,7 +660,7 @@ export class Session {
     } finally {
       this.openingThreads.delete(lock);
     }
-    this.bot.events.publish_nowait("court_martial_opened", guildId, { threadId: thread.id });
+    this.bot.events.publish_nowait("court_martial_opened", guildId, { threadId: thread.id, reviewNotified });
     await reply(interaction, `Court-martial ticket opened in <#${thread.id}>.` +
       (reviewers.length ? "" : " If a Neutral Admin cannot access it, ask a moderator with Manage Threads to add them."));
   }

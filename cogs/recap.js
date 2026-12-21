@@ -30,7 +30,7 @@ import {
 import { app_commands } from "../runtime/discord.js";
 import { commands } from "../runtime/discord.js";
 import { discord } from "../runtime/discord.js";
-import { is_admin } from "../core/perms.js";
+import { is_staff } from "../core/perms.js";
 import { ui } from "../runtime/discord.js";
 
 /**
@@ -873,7 +873,7 @@ ${asText(body)}`,
   async levels_set(interaction, level, points) {
     const run = async () => {
       const gid = interaction.guild_id || 0;
-      if (!hasValue(is_admin(interaction.user))) {
+      if (!await is_staff(this.db, interaction.user)) {
         throw new RecapError(await this.t(gid, "not_admin"));
       }
       await this._ensure_levels(gid);
@@ -891,7 +891,7 @@ ${asText(body)}`,
   async text(interaction, key) {
     const run = async () => {
       const gid = interaction.guild_id || 0;
-      if (!hasValue(is_admin(interaction.user))) {
+      if (!await is_staff(this.db, interaction.user)) {
         throw new RecapError(await this.t(gid, "not_admin"));
       }
       const k = key.trim().toLowerCase();

@@ -41,39 +41,47 @@ export async function threadReviewers(bot, guild, parent, participants) {
   return staff.filter(Boolean);
 }
 
-async function reviewMentions(bot, guild, parent) {
-  const guildId = BigInt(guild.id);
+export async function reviewMentions(bot, guild, parent, { guildId = guild.id, invitees } = {}) {
   const roleMention = await neutralReviewMention(bot.db, guildId, guild.roles.cache);
   const role = guild.roles.cache.get(roleMention.allowedMentions.roles[0]);
   if (role?.mentionable !== false || parent.permissionsFor(bot.user)?.has(PermissionFlagsBits.MentionEveryone)) {
     return [roleMention];
   }
-  await loadMembers(guild);
-  const members = guild.members.cache.filter((candidate) => !candidate.user.bot && candidate.roles.cache.has(role.id) &&
-    parent.permissionsFor(candidate)?.has(PermissionFlagsBits.ViewChannel));
-  const ids = [...members.keys()].sort();
+  let ids;
+  if (invitees) {
+    ids = invitees.filter((id) => role.members.has(id));
+  } else {
+    await loadMembers(guild);
+    const members = guild.members.cache.filter((candidate) => !candidate.user.bot && candidate.roles.cache.has(role.id) &&
+      parent.permissionsFor(candidate)?.has(PermissionFlagsBits.ViewChannel));
+    ids = [...members.keys()];
+  }
+  ids.sort();
   const mentions = [];
   for (let offset = 0; offset < ids.length; offset += 75) {
     const users = ids.slice(offset, offset + 75);
     mentions.push({ mention: users.map((user) => `<@${user}>`).join(" "), allowedMentions: { parse: [], users, repliedUser: false } });
   }
-  return mentions.length ? mentions : [{ mention: "", allowedMentions: { parse: [], repliedUser: false } }];
+  return mentions.length ? mentions : [{ mention: "", allowedMentions: NO_MENTIONS }];
 }
 
 export const NO_MENTIONS = { parse: [], repliedUser: false };
 
-export async function syncReviewAlert(bot, guild, parent, { messageId, link, summary, additionalSummary, nonce, legacySummary }) {
+export async function syncReviewAlert(bot, guild, parent, { messageId, link, summary, additionalSummary, nonce, legacySummary, refresh = false }) {
   const content = link ? `${summary} Private discussion: ${link}.` : summary;
   if (messageId) {
-    if (link) {
+    if (link || refresh) {
       try {
         const message = await parent.messages.fetch(String(messageId));
-        if (message && !message.content.includes(link)) await message.edit({ content, allowedMentions: NO_MENTIONS });
+        if (message && (refresh ? !message.content.endsWith(content) : !message.content.includes(link))) {
+          await message.edit({ content, allowedMentions: NO_MENTIONS });
+        }
+        if (message || !refresh) return messageId;
       } catch (error) {
         if (error.code !== 10008) throw error;
       }
     }
-    return messageId;
+    if (!refresh) return messageId;
   }
 
   const recent = await parent.messages.fetch({ limit: 100 });

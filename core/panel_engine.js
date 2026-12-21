@@ -1,4 +1,5 @@
 import * as theme from "./theme.js";
+import { ChannelType, PermissionFlagsBits } from "discord.js";
 import {
   AttributeError,
   ValueError,
@@ -888,6 +889,36 @@ export class PanelEngine {
   provider_names() {
     return sorted(this._providers);
   }
+  async playerPanels(interaction, { includeTrackers = false } = {}) {
+    const guild = this.bot.guilds.cache.get(String(interaction.guild_id));
+    if (!guild) return [];
+    const sources = "SELECT guild_id, panel_id, channel_id FROM panel_messages" +
+      (includeTrackers ? " UNION SELECT guild_id, panel_id, channel_id FROM rp_clock_messages" : "");
+    const posts = this.db.fetchall(`
+      SELECT DISTINCT p.*, post.channel_id FROM panels p
+      JOIN panel_pages home ON home.panel_id = p.id AND home.key = p.home_page AND home.visible = 1
+      JOIN (${sources}) post ON post.panel_id = p.id AND post.guild_id = p.guild_id
+      WHERE p.guild_id = ? ORDER BY p.title COLLATE NOCASE, p.id
+    `, [interaction.guild_id]);
+    if (!posts.length) return [];
+    const userId = String(interaction.user.id);
+    const member = guild.members.cache.get(userId) ?? await guild.members.fetch(userId).catch((error) => {
+      if (error.code === 10007) return null;
+      throw error;
+    });
+    if (!member) return [];
+    const visible = new Map();
+    for (const { channel_id, ...panel } of posts) {
+      if (visible.has(panel.id)) continue;
+      const channel = guild.channels.cache.get(String(channel_id));
+      if ((channel?.type === ChannelType.GuildText || channel?.type === ChannelType.GuildAnnouncement) &&
+        channel.permissionsFor(member)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) {
+        visible.set(panel.id, panel);
+      }
+    }
+    return [...visible.values()];
+  }
+
   _compose(panel, { title, body, progress, image_url, buttons, guild, user } = {}) {
     const children = [];
     if (hasValue(panel["banner_url"])) {

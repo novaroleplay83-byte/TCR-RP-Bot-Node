@@ -697,7 +697,7 @@ export class Profiles extends commands.GroupCog {
   async fact_set(interaction, member, key, value, hidden = false) {
     const run = async () => {
       const gid = interaction.guild_id || 0;
-      if (!hasValue(is_admin(interaction.user))) {
+      if (!await is_staff(this.db, interaction.user)) {
         throw new ProfileError(await this.t(gid, "not_admin"));
       }
       const k = key.trim().toLowerCase();
@@ -734,7 +734,7 @@ export class Profiles extends commands.GroupCog {
   async fact_remove(interaction, member, key) {
     const run = async () => {
       const gid = interaction.guild_id || 0;
-      if (!hasValue(is_admin(interaction.user))) {
+      if (!await is_staff(this.db, interaction.user)) {
         throw new ProfileError(await this.t(gid, "not_admin"));
       }
       const k = key.trim().toLowerCase();
@@ -755,7 +755,7 @@ export class Profiles extends commands.GroupCog {
   async setup_cmd(interaction, auto_fill) {
     const run = async () => {
       const gid = interaction.guild_id || 0;
-      if (!hasValue(is_admin(interaction.user))) {
+      if (!await is_staff(this.db, interaction.user)) {
         throw new ProfileError(await this.t(gid, "not_admin"));
       }
       this.db.execute(
@@ -773,7 +773,7 @@ export class Profiles extends commands.GroupCog {
   async text(interaction, key) {
     const run = async () => {
       const gid = interaction.guild_id || 0;
-      if (!hasValue(is_admin(interaction.user))) {
+      if (!await is_staff(this.db, interaction.user)) {
         throw new ProfileError(await this.t(gid, "not_admin"));
       }
       const k = key.trim().toLowerCase();

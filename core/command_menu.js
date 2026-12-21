@@ -13,7 +13,7 @@ import {
 } from "discord.js";
 import { fileURLToPath } from "node:url";
 import { app_commands, commandOption, discord, ui } from "../runtime/discord.js";
-import { NotAuthorized, is_admin, requireCommandAccess } from "./perms.js";
+import { NotAuthorized, requireCommandAccess } from "./perms.js";
 import { adminHome, playerHome } from "./menu_home.js";
 import { CRIMSON, EMERALD, GOLD, REALM_NAME, SILVER, banner, container } from "./theme.js";
 
@@ -48,17 +48,17 @@ const CATEGORY_DETAILS = {
   registration: { title: "Registration", emoji: "📝", summary: "Review applications, manage nations and capacity, and configure registration." },
   rules: { title: "Rules", emoji: "📖", summary: "Edit rule pages, set their visibility and order, and publish the rules panel." },
   session: { title: "RP Setup", emoji: "🧭", summary: "Create a public RP panel and manage its world map snapshots and event timeline." },
-  trade: { title: "Trades", emoji: "🤝", summary: "Review large trades and configure the trade channel, expiry, and review threshold." },
+  trade: { title: "Trades", emoji: "🤝", summary: "Review player trades and configure the trade channel and offer expiry." },
   war: { title: "Diplomacy", emoji: "⚔️", summary: "Manage declarations, agreements, and ceasefires, and configure diplomacy channels." },
 };
 const PLAYER_SUMMARIES = {
   live_map: "View the current WW3 map, legend and previous revisions.",
   points: "View the leaderboard and check your points and wins.",
   profile: "View profiles, edit your bio and visibility, and write diary entries.",
-  progress: "See your progress and timeline, or browse public tracks.",
+  progress: "Check the current RP day, your own progress and timeline, or public tracks.",
   recap: "Browse published maps and check player levels.",
   registration: "Apply for a nation, check your application, or cancel a pending request.",
-  rules: "Browse the rules index and read individual sections.",
+  rules: "Read the published RP rules and mechanics.",
   trade: "Offer a trade and check or cancel your open offers.",
   war: "Open a diplomacy request or court-martial ticket, or browse approved wars and treaties.",
 };
@@ -70,6 +70,7 @@ function labelFor(name) {
 
 function actionName(name) {
   if (name === "create_rp") return "Create new RP";
+  if (name === "rp_progress") return "RP progress";
   if (name === "court_martial") return "Court-martial";
   if (name === "text") return "Edit wording";
   if (name === "texts") return "List wording keys";
@@ -238,13 +239,10 @@ class CommandMenu {
     this.userId = interaction.user.id;
     this.guildId = interaction.guild_id;
     this.mode = mode;
-    const admin = is_admin(interaction.user);
     this.categories = new Map(
       [...this.bot.slashCommands.entries()].flatMap(([key, group]) => {
         const commands = group.slashCommands.filter(
-          ({ permission }) => mode === "player"
-            ? !permission
-            : permission === "staff" || (admin && permission === "admin"),
+          ({ permission }) => mode === "player" ? !permission : permission === "staff" || permission === "admin",
         );
         return commands.length ? [[key, { group, commands }]] : [];
       }),
@@ -341,7 +339,7 @@ class CommandMenu {
   async openAction(interaction, group, command) {
     await requireCommandAccess(interaction, command.permission);
     if (!command.options?.length) {
-      const browsing = { registration: ["pending", "approve"], trade: ["mine", "cancel", "review", "confirm", "reject"], war: ["review"], profile: ["participant_diaries"] };
+      const browsing = { registration: ["pending", "approve"], trade: ["mine", "cancel", "review"], war: ["review"], profile: ["participant_diaries"] };
       if ((this.mode === "player" && command.name !== "cancel") || browsing[group.commandGroup.name]?.includes(command.name) || command.name === "create_rp") {
         const guild = this.bot.guilds.cache.get(String(interaction.guild_id));
         await this.bot.runCommand(interaction, group, command, guild, () => undefined);

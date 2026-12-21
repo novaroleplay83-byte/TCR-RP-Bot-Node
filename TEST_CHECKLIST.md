@@ -16,13 +16,14 @@ Run `npm test` to check command registration data, button routing, events, timer
 - [ ] Discord lists exactly two commands for the bot, `/rp` and `/admin`. Each opens its own category menu.
 - [ ] **Points → Me** in `/rp` shows points privately. **Registration → Pending** in `/admin` opens staff review, and **RP Clock** contains the clock actions.
 - [ ] A non-admin cannot run staff commands (expect the "admins and Neutral Admins only" message).
-- [ ] Neutral Admin can run staff actions. **Server Settings** requires full bot admin access.
+- [ ] A member with only the Neutral Admin role can use **Server Settings**, **Points → Settings**, and the other `/admin` actions.
+- [ ] A regular player can open the published campaign’s saved rules and mechanics from **RP → Rules → List**, and see its day progress bar from **RP → Progress → RP progress**.
 
 ## 4. Persistent buttons (the important part)
 
 - [ ] Post a war request. Click **Approve** / **Deny** labels read correctly.
 - [ ] Restart the bot. Click the same review button again: it still responds (and refuses an already-decided item).
-- [ ] Post a trade offer. Accept/Decline/Cancel show their labels. Restart. Accept still works for the recipient only.
+- [ ] Post a trade offer with several items. Confirm Neutral Admins receive the notice and can see the terms under **Admin → Trades → Review**. Restart and have the recipient accept. The trade completes immediately.
 - [ ] Change a label with `/admin → Diplomacy → Edit wording btn_approve` (or `/admin → Trades → Edit wording btn_accept`) and post a new message: the new label shows.
 
 ## 5. Timers

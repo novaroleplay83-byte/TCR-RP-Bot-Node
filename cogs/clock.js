@@ -2,7 +2,7 @@ import { Events, escapeMarkdown } from "discord.js";
 import { progress_bar } from "../core/theme.js";
 import { app_commands, ui } from "../runtime/discord.js";
 import { now } from "../runtime/values.js";
-import { sessionButton, sessionView } from "../ui/session_ui.js";
+import { chooseRPPanel, sessionButton, sessionView } from "../ui/session_ui.js";
 
 export const NAMESPACE = "clock";
 export const MIGRATIONS = [`
@@ -201,8 +201,16 @@ export class Clock {
     ) === 1;
   }
 
+  hasPublicProgress(entry) {
+    return this.hasProgressButton(entry) || Boolean(this.db.fetchval(
+      "SELECT 1 FROM rp_clocks WHERE guild_id = ? AND panel_id = ? " +
+      "UNION ALL SELECT 1 FROM rp_clock_messages WHERE guild_id = ? AND panel_id = ? LIMIT 1",
+      [entry.guild_id, entry.id, entry.guild_id, entry.id],
+    ));
+  }
+
   panelProgress(entry) {
-    if (!this.hasProgressButton(entry)) return null;
+    if (!this.hasPublicProgress(entry)) return null;
     const state = this.state(entry.guild_id, entry.id);
     const time = clockTime(state, now());
     const status = !state.started ? " · Ready to start" : state.anchor === null ? " · Paused" : "";
@@ -315,7 +323,7 @@ export class Clock {
         }
       }
       const guild = this.bot.get_guild(gid);
-      if (guild && this.hasProgressButton(entry)) {
+      if (guild && this.hasPublicProgress(entry)) {
         await this.bot.panels.refresh(guild, entry.key, { dropForbidden: false });
       }
     }).catch((error) => console.error("Could not update RP tracker", panelId, error.message)).finally(() => {
@@ -441,6 +449,19 @@ export class Clock {
   async openPanel(interaction, key) {
     const entry = this.getPanel(interaction.guild_id, key);
     await interaction.response.send_message({ view: this.progressView(entry), ephemeral: true });
+  }
+
+  async openPlayerProgress(interaction) {
+    const visiblePanels = (current) => this.bot.panels.playerPanels(current, { includeTrackers: true });
+    const panels = (await visiblePanels(interaction)).filter((entry) => this.hasPublicProgress(entry));
+    if (!panels.length) throw new Failure("There are no published RP progress trackers you can view yet.");
+    await chooseRPPanel(interaction, panels, async (current, panel, edit) => {
+      const entry = (await visiblePanels(current)).find(({ id }) => id === panel.id);
+      if (!entry || !this.hasPublicProgress(entry)) throw new Failure("This RP tracker is no longer available.");
+      const view = this.progressView(entry);
+      if (edit) await current.response.edit_message({ view });
+      else await current.response.send_message({ view, ephemeral: true });
+    }, "RP progress");
   }
 
   async openControl(interaction, panelId, action) {

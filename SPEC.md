@@ -27,8 +27,8 @@ Node SQLite, dark/gold theme.
 - **Points & leaderboard** (`cogs/points.js`): staff award points and record wins; players see
   `/rp → Points → Board` and `/rp → Points → Me`. Every change is logged. Events: `points_changed`,
   `points_win_recorded`.
-- **Trades** (`cogs/trades.js`): player-to-player offers with recipient-only acceptance, staff confirmation
-  for large trades, cancel/decline/expiry. Players and staff choose offers from separate dropdowns. Items are free text. Events: `trade_proposed`,
+- **Trades** (`cogs/trades.js`): player-to-player offers with recipient-only acceptance, cancel/decline/expiry,
+  and Neutral Admin alerts for review. The recipient's acceptance completes the trade. Items are free text. Events: `trade_proposed`,
   `trade_completed`, `trade_cancelled`.
 - **War & diplomacy** (`cogs/war.js`): declare wars and propose treaties with public, private or secret
   visibility. Admins approve or deny from the review queue or its posted buttons. Approval announces only public or (for treaties)
@@ -64,8 +64,8 @@ Node SQLite, dark/gold theme.
 - **Panels:** label, emoji, style, text, order, visibility, ephemeral/public are stored per page/button.
   Admins edit via `Panels in /admin` commands + modals, or export/import JSON.
 - **Decoupling:** features never import each other; they use the event bus, panel providers and the scheduler.
-- **Permissions:** Admin = Administrator or Manage Server. Neutral Admin = a Discord role the owner
-  creates and assigns by hand; `/admin → Server Settings → Neutral role` just records which role it is.
+- **Permissions** grant full `/admin` access to members with the Neutral Admin role, Discord Administrator or
+  Manage Server, and configured bot admin accounts. `/admin → Server Settings → Neutral role` sets the role for servers that lack Celestial's role.
 - **Secrets:** `DISCORD_TOKEN` from `.env`. Never committed.
 
 ## 4. Out of scope for now
