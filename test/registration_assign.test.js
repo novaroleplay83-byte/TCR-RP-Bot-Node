@@ -15,7 +15,7 @@ test("nickname keeps the player's name and falls back to the tag when too long",
   assert.equal(nationNickname(legacy, { name: "United Kingdom", tag: "GBR" }, "A rather long player name"), "[GBR] A rather long player name");
 });
 
-test("staff choose the nation; the bot creates the role, assigns it and renames", async (t) => {
+test("a player applies, staff pick a ranked nation from the pending queue, and approval adds the prefix", async (t) => {
   const bot = new RPBot(":memory:");
   await bot.load();
   t.after(() => bot.close());
@@ -46,7 +46,7 @@ test("staff choose the nation; the bot creates the role, assigns it and renames"
   raw.members = {
     me: {
       id: "900", user: { username: "bot" }, roles: { highest: top },
-      permissions: new PermissionsBitField(PermissionFlagsBits.ManageRoles),
+      permissions: new PermissionsBitField([PermissionFlagsBits.ManageRoles, PermissionFlagsBits.ManageNicknames]),
     },
   };
   const added = [];
@@ -61,43 +61,67 @@ test("staff choose the nation; the bot creates the role, assigns it and renames"
   const components = new Components();
   const guild = wrapGuild(raw, components);
   const member = wrapMember(player, components);
-  guild.get_member = () => member;
-
-  const ids = cog.db.fetchall("SELECT id FROM registration_nations ORDER BY id LIMIT 3").map((row) => row.id);
-  const france = cog.db.fetchone("SELECT * FROM registration_nations WHERE name = 'France'");
-  const request = cog.db.execute(
-    "INSERT INTO registration_requests (guild_id, user_id, choices, created_at) VALUES (?, ?, ?, 0)",
-    [GUILD, PLAYER, JSON.stringify(ids.map(Number))],
-  );
+  guild.get_member = (id) => id === PLAYER ? member : null;
+  t.mock.method(cog, "_dm", async () => {});
 
   let payload;
   const replies = [];
   const show = (body) => { payload = bot.components.payload(body); };
-  const interaction = {
+  const staffInteraction = {
     guild_id: GUILD, guild,
     user: { id: STAFF, member: true, guild: { id: GUILD }, roles: [], guild_permissions: { manage_guild: true } },
     response: { is_done: () => false, send_message: show, edit_message: show, defer: () => {} },
     followup: { send: (body) => replies.push(body) },
   };
-  const click = (component, values) => bot.components.route({
+  const playerInteraction = { ...staffInteraction, user: member };
+  const click = (component, values, interaction = staffInteraction) => bot.components.route({
     customId: component.custom_id, values,
     isModalSubmit: () => false, isMessageComponent: () => true, isStringSelectMenu: () => !!values,
   }, interaction, bot.dynamicItems);
   const rows = () => payload.components[0].components.filter((item) => item.components);
+  const choose = (name, interaction) => {
+    const select = rows().flatMap(({ components }) => components).find((part) => part.options?.some(({ label }) => label === name));
+    const option = select.options.find(({ label }) => label === name);
+    return click(select, [option.value], interaction);
+  };
+  const button = (label) => rows().flatMap(({ components }) => components).find((part) => part.label === label);
 
-  await cog.open_assign(interaction, request);
-  assert.equal(rows()[0].components[0].options.length, 3);
+  await cog.open_apply(playerInteraction);
+  await choose("Canada", playerInteraction);
+  await choose("France", playerInteraction);
+  await click(button("Submit"), undefined, playerInteraction);
+  const request = cog.db.fetchval("SELECT id FROM registration_requests WHERE guild_id = ? AND user_id = ?", [GUILD, PLAYER]);
+  assert.ok(request);
+  assert.equal(nickname, null);
+  for (let i = 1n; i <= 25n; i++) {
+    cog.db.execute("INSERT INTO registration_requests (guild_id, user_id, created_at) VALUES (?, ?, 0)", [GUILD, PLAYER + i]);
+  }
+  cog.db.execute("INSERT INTO registration_requests (guild_id, user_id, created_at) VALUES (?, ?, 0)", [GUILD + 1n, PLAYER]);
+
+  await cog.approve(staffInteraction);
+  const queue = () => rows()[0].components[0];
+  assert.equal(queue().options.length, 25);
+  await click(button("Next"));
+  assert.equal(queue().options.length, 1);
+  await click(button("Previous"));
+  assert.equal(queue().options[0].description, "Canada, France");
+  assert.equal(queue().options[0].label, `#${request} · HC | Grindlol`);
+  const refresh = button("Refresh");
+  await click(queue(), [String(request)]);
+  assert.deepEqual(queue().options.map(({ label, description }) => [label, description]), [
+    ["Canada", "Choice #1"], ["France", "Choice #2"],
+  ]);
   assert.equal(cog.db.fetchval("SELECT status FROM registration_requests WHERE id = ?", [request]), "pending");
+  await choose("France");
+  await click(button("Confirm approval"));
 
-  // Give a nation the applicant did not ask for.
-  const list = rows().slice(1, -1).map((row) => row.components[0])
-    .find((select) => select.options.some((option) => option.label === "France"));
-  await click(list, [String(france.id)]);
-  await click(rows().at(-1).components[0]);
-
+  const france = cog.db.fetchone("SELECT * FROM registration_nations WHERE name = 'France'");
   assert.equal(String(cog.db.fetchval("SELECT nation_id FROM registration_requests WHERE id = ?", [request])), String(france.id));
   assert.deepEqual(created, ["France"]);
   assert.deepEqual(added, ["1000"]);
   assert.equal(nickname, "[France] HC | Grindlol");
   assert.equal(String(cog.db.fetchval("SELECT role_id FROM registration_nations WHERE id = ?", [france.id])), "1000");
+  await click(refresh);
+  assert.equal(queue().options.length, 25);
+  assert.ok(!queue().options.some(({ value }) => value === String(request)));
 });

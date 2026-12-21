@@ -11,6 +11,7 @@ import {
   TextModal,
   guarded,
 } from "../ui/registration_ui.js";
+import { sessionButton, sessionView } from "../ui/session_ui.js";
 import {
   AttributeError,
   IndexError,
@@ -46,7 +47,7 @@ import { ui } from "../runtime/discord.js";
  *
  * COMMANDS (categories Registration in /rp and Registration in /admin)
  *   Players : apply, status, cancel
- *   Staff   : pending, approve <request> [nation], deny <request> [reason], reset <user>,
+ *   Staff   : pending, approve, deny <request> [reason], reset <user>,
  *             setup [review_channel] [max_choices] [is_open] [prefix_format],
  *             nations, nation_add, nation_edit <nation>, nation_remove <nation>,
  *             nations_upload <file> [mode], text <key>, texts
@@ -349,23 +350,9 @@ export class Registration extends commands.GroupCog {
     },
     {
       name: "approve",
-      description: "Approve a request (staff)",
+      description: "Choose a pending application and assign a nation",
       method: "approve",
       permission: "staff",
-      options: [
-        {
-          name: "request",
-          type: "Integer",
-          required: true,
-          description: "Request number from /admin → Registration → Pending",
-        },
-        {
-          name: "nation",
-          type: "String",
-          required: false,
-          description: "Override the first choice",
-        },
-      ],
     },
     {
       name: "deny",
@@ -909,7 +896,8 @@ export class Registration extends commands.GroupCog {
     if (req?.status !== "pending") throw new RegError(await this.t(gid, "already_decided_msg"));
     const open = (await this.nations(gid, { enabled_only: true })).filter((n) => !n.capacity || n.used < n.capacity);
     if (!open.length) throw new RegError(await this.t(gid, "no_nations_msg"));
-    const ranked = loads(req.choices)
+    const choices = loads(req.choices);
+    const ranked = (Array.isArray(choices) ? choices : [])
       .map((id, index) => ({ ...open.find((n) => String(n.id) === String(id)), rank: index + 1 }))
       .filter((n) => n.id !== undefined);
     const others = open.filter((n) => !ranked.some((r) => r.id === n.id));
@@ -1211,47 +1199,58 @@ export class Registration extends commands.GroupCog {
     await guarded(interaction, () => this.cancel_request(interaction));
   }
   async pending(interaction) {
-    let names;
-    const gid = interaction.guild_id || 0;
-    const rows = this.db.fetchall(
-      "SELECT * FROM registration_requests WHERE guild_id = ? AND status = 'pending' ORDER BY id",
-      [gid],
-    );
-    const lines = [];
-    for (const r of iterable(rows)) {
-      names = [
-        ...iterable(await this._nation_names(gid, loads(r["choices"]))),
-      ].join(", ");
-      lines.push(
-        `\`#${asText(r["id"])}\` <@${asText(r["user_id"])}> - ${asText(names)}`,
-      );
-    }
-    await this.say(
-      interaction,
-      [...iterable(lines)].join("\n") || "No pending requests.",
-    );
-  }
-  async _nation_names(gid, ids) {
-    const names = await (async () => {
-      const _results20 = {};
-      for (const r of iterable(
-        this.db.fetchall(
-          "SELECT id, name FROM registration_nations WHERE guild_id = ?",
-          [gid],
-        ),
-      )) {
-        Object.defineProperty(_results20, r["id"], {
-          value: r["name"],
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
+    const gid = interaction.guild_id;
+    const owner = interaction.user.id;
+    const pageSize = 25;
+    const show = (click, requested = 0) => guarded(click, async () => {
+      if (click.guild_id !== gid || !await this.can_review(click.user)) {
+        throw new RegError(await this.t(gid, "not_staff_msg"));
       }
-      return _results20;
-    })();
-    return [...iterable(ids)].map((i) => getValue(names, i, "?"));
+      const count = this.db.fetchval("SELECT COUNT(*) FROM registration_requests WHERE guild_id = ? AND status = 'pending'", [gid]);
+      const pages = Math.max(1, Math.ceil(count / pageSize));
+      const page = Math.min(requested, pages - 1);
+      const requests = this.db.fetchall(`
+        SELECT id, user_id, choices FROM registration_requests
+        WHERE guild_id = ? AND status = 'pending' ORDER BY id LIMIT ? OFFSET ?`, [gid, pageSize, page * pageSize]);
+      const rows = [];
+      if (requests.length) {
+        const names = new Map(this.db.fetchall("SELECT id, name FROM registration_nations WHERE guild_id = ?", [gid])
+          .map(({ id, name }) => [String(id), name]));
+        const select = new ui.Select({
+          placeholder: "Choose a pending application", min_values: 1, max_values: 1,
+          options: requests.map(({ id, user_id, choices }) => {
+            const player = click.guild?.get_member?.(user_id)?.display_name ?? String(user_id);
+            const ranked = loads(choices);
+            return {
+              label: `#${id} · ${player}`.slice(0, 100), value: String(id),
+              description: Array.isArray(ranked) && ranked.length
+                ? ranked.map((id) => names.get(String(id)) ?? "Unavailable nation").join(", ").slice(0, 100)
+                : undefined,
+            };
+          }),
+        });
+        select.callback = (current, [value]) => guarded(current, async () => {
+          const request = requests.find(({ id }) => String(id) === value);
+          if (request && current.guild_id === gid) await this.open_assign(current, request.id);
+        });
+        rows.push([select]);
+      }
+      const navigation = [];
+      if (page > 0) navigation.push(sessionButton("Previous", (current) => show(current, page - 1)));
+      navigation.push(sessionButton("Refresh", (current) => show(current, page)));
+      if (page + 1 < pages) navigation.push(sessionButton("Next", (current) => show(current, page + 1)));
+      rows.push(navigation);
+      const body = requests.length
+        ? requests.map(({ id, user_id }) => `**#${id}** · <@${user_id}>`).join("\n")
+        : "No pending requests.";
+      const view = sessionView("Pending applications", body, { rows, owner });
+      if (click === interaction) await click.response.send_message({ view, ephemeral: true });
+      else await click.response.edit_message({ view });
+    });
+    await show(interaction);
   }
-  async approve(interaction, request, nation = null) {
+  async approve(interaction, request = null, nation = null) {
+    if (request === null) return this.pending(interaction);
     const run = async () => {
       let nation_id = null;
       if (hasValue(nation)) {

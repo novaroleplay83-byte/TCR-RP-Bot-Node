@@ -20,6 +20,7 @@ import { readMongoBackupConfig, startMongoBackups } from "./core/mongo_backup.js
 import { PanelEngine } from "./core/panel_engine.js";
 import { CommandMenuControl, openCommandMenu } from "./core/command_menu.js";
 import { requireCommandAccess } from "./core/perms.js";
+import { RPLogs } from "./core/rp_logs.js";
 import { Scheduler } from "./core/scheduler.js";
 import {
   Components,
@@ -63,6 +64,7 @@ export class RPBot extends Client {
     this.devGuildId = devGuildId;
     this.db = new Database(databasePath);
     this.events = new EventBus();
+    this.logs = new RPLogs(this);
     this.panels = new PanelEngine(this, this.db);
     this.scheduler = new Scheduler(this, this.db);
     this.components = new Components();
@@ -71,12 +73,13 @@ export class RPBot extends Client {
     this.slashCommands = new Map();
     this.activeInteractions = new Set();
 
-    this.on(Events.InteractionCreate, (raw) => {
+    this.receiveInteraction = (raw) => {
       const work = this.handleInteraction(raw).finally(() =>
         this.activeInteractions.delete(work),
       );
       this.activeInteractions.add(work);
-    });
+    };
+    this.on(Events.InteractionCreate, this.receiveInteraction);
     this.on(Events.Error, (error) =>
       console.error("Discord client error", error),
     );
@@ -98,6 +101,7 @@ export class RPBot extends Client {
     await setupSettings(this);
     await setupPanel(this);
     for (const feature of features) await feature.setup(this);
+    this.logs.start();
   }
 
   async add_cog(cog) {
@@ -254,14 +258,16 @@ export class RPBot extends Client {
   }
 
   async close() {
-    await this.destroy();
+    this.off(Events.InteractionCreate, this.receiveInteraction);
     try {
       await Promise.allSettled(this.activeInteractions);
       await this.scheduler.stop();
       for (const cog of this.cogs.values()) await cog.cog_unload?.();
     } finally {
+      await this.logs.stop();
       this.components.stop();
       this.db.close();
+      await this.destroy();
     }
   }
 }

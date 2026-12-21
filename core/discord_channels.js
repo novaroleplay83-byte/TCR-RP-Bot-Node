@@ -15,19 +15,23 @@ export class KeyedQueue {
   }
 }
 
-export async function namedTextChannel(guild, name, options) {
-  const channels = await guild.channels.fetch();
-  return channels.find((channel) => channel?.name === name && channel.type === ChannelType.GuildText) ??
-    guild.channels.create({ ...options, name, type: ChannelType.GuildText });
+const channelCreation = new KeyedQueue();
+
+export function namedTextChannel(guild, name, options) {
+  return channelCreation.run(`${guild.id}:${name}`, async () => {
+    const channels = await guild.channels.fetch();
+    return channels.find((channel) => channel?.name === name && channel.type === ChannelType.GuildText) ??
+      guild.channels.create({ ...options, name, type: ChannelType.GuildText });
+  });
 }
 
-export async function fetchChannel(guild, id, type) {
+export async function fetchChannel(guild, id, type, options) {
   if (!id) return null;
   try {
-    const channel = await guild.channels.fetch(String(id));
+    const channel = await guild.channels.fetch(String(id), options);
     return channel?.type === type && channel.guildId === guild.id ? channel : null;
   } catch (error) {
-    if (error.code === 10003) return null;
+    if (error.code === 10003 || error.code === "GuildChannelUnowned") return null;
     throw error;
   }
 }

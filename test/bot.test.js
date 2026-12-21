@@ -14,6 +14,7 @@ import {
   GuildMember,
   InteractionContextType,
   MessageFlags,
+  PermissionFlagsBits,
   PermissionsBitField,
   Routes,
 } from "discord.js";
@@ -708,6 +709,8 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   const panelsButton = categoryButton("panels");
   await click(applications);
   assert.match(readText(reply.components), /#1/);
+  const pending = () => reply.components[0].components.find(({ type }) => type === ComponentType.ActionRow).components[0];
+  assert.deepEqual(pending().options.map(({ value }) => value), ["1"]);
   await click(trades);
   const tradeSelect = reply.components[0].components.find(({ type }) => type === ComponentType.ActionRow).components[0];
   assert.equal(tradeSelect.type, ComponentType.StringSelect);
@@ -755,8 +758,13 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
       assert.ok(modal.components.every(({ type }) => type === ComponentType.Label));
     }
   }
-  assert.equal(actionCount, 110);
+  assert.equal(actionCount, 111);
 
+  await navigate("registration");
+  await click(actionRows().flat().find(({ label }) => label === "Approve"));
+  assert.deepEqual(pending().options.map(({ value }) => value), ["1"]);
+
+  await bot.handleInteraction(open);
   await click(categoryButton("server"));
   await click(actionRows().flat().find(({ label }) => label === "Neutral role"));
   assert.equal(modal.components[0].component.type, ComponentType.RoleSelect);
@@ -903,6 +911,9 @@ test("Create new RP guides staff through setup and posts a persistent player pan
   await step("Scenario and rules", {
     getTextInputValue: (key) => ({ scenario: "The northern roads are frozen.", mechanic2: "Winter supply costs double." })[key] ?? "",
   });
+  await step("Add mechanic", { getTextInputValue: (key) => key === "title" ? "Supply depots" : "Supply depots extend logistics range." });
+  await step("Add mechanic", { getTextInputValue: (key) => key === "title" ? "Frozen crossings" : "Rivers freeze after three turns." });
+  assert.match(readText(reply.components), /Additional mechanics: 2/);
   await step("Diplomacy procedures", {
     getTextInputValue: () => "",
     getSelectedUsers: () => new Map([[String(NEUTRAL_ROLE), {}]]),
@@ -927,6 +938,22 @@ test("Create new RP guides staff through setup and posts a persistent player pan
   await click(find("Mechanics", posted), player);
   await click(find("Mechanic 2"), player);
   assert.match(readText(reply.components), /Winter supply costs double/);
+  await click(find("Mechanics", posted), player);
+  assert.ok(find("Supply depots"));
+  await click(find("Frozen crossings"), player);
+  assert.match(readText(reply.components), /Rivers freeze after three turns/);
+
+  await bot.handleInteraction({ ...base, isChatInputCommand: () => true, commandName: "admin" });
+  await click(find("RP Setup"));
+  await step("Add mechanic", {
+    getTextInputValue: (key) => ({ panel: "winter", title: "Rail lines", details: "Rail lines move supplies twice as fast." })[key],
+  });
+  await click(find("Run action"));
+  assert.match(reply.content, /Added \*\*Rail lines\*\*/);
+  await click(find("Mechanics", posted), player);
+  await click(find("Rail lines"), player);
+  assert.match(readText(reply.components), /Rail lines move supplies twice as fast/);
+
   await click(find("Trades", posted), player);
   assert.match(readText(reply.components), /List both sides/);
   await click(find("Offer a trade"), player);
@@ -1349,7 +1376,7 @@ test("diplomacy requests are capped per player, still open without a reachable N
   assert.equal(war.open_count(GUILD_ID, PLAYER), 3);
 });
 
-test("existing RP panels gain a private court-martial ticket button with nation invitations", async (t) => {
+test("existing RP panels open private court-martial tickets in a dedicated channel", async (t) => {
   const bot = await withBot(t);
   const { db } = bot;
   await import_panel(bot.panels.store, GUILD_ID, sessionPanel({ title: "Winter", key: "winter" }));
@@ -1364,6 +1391,9 @@ test("existing RP panels gain a private court-martial ticket button with nation 
   const secondJudge = "333333333333333336";
   const otherPlayer = "333333333333333337";
   const threadId = "333333333333333338";
+  const botId = "333333333333333339";
+  const parentId = "333333333333333340";
+  const transcriptId = "333333333333333341";
   const roleId = String(NEUTRAL_ROLE);
   await set_neutral_role_id(db, GUILD_ID, NEUTRAL_ROLE);
   for (const [name, tag, ids] of [["France", "FR", [judge, secondJudge]], ["Canada", "CA", [otherPlayer]]]) {
@@ -1373,20 +1403,41 @@ test("existing RP panels gain a private court-martial ticket button with nation 
   const invited = [];
   const sent = [];
   const created = [];
+  const createdChannels = [];
+  const textChannels = new Collection();
+  const permissionsFor = () => new PermissionsBitField(PermissionsBitField.All);
+  bot.user = { id: botId };
+  const rawGuild = {
+    id: String(GUILD_ID), available: true,
+    members: { fetch: async () => ({ user: { bot: false } }) },
+    roles: { cache: new Collection([[roleId, { members: new Collection([[moderator, {}]]) }]]) },
+    channels: {
+      fetch: async () => textChannels,
+      create: async ({ name, type, permissionOverwrites }) => {
+        createdChannels.push(name);
+        const id = name === "court-martial" ? parentId : transcriptId;
+        const channel = {
+          id, name, type, guild: rawGuild, guildId: rawGuild.id, permissionsFor,
+          permissionOverwrites: { cache: new Collection(permissionOverwrites.map(({ id, type, allow, deny }) => [id, {
+            id, type, allow: new PermissionsBitField(allow), deny: new PermissionsBitField(deny),
+          }])) },
+          threads: { create: async (options) => { created.push(options); return thread; } },
+        };
+        textChannels.set(id, channel);
+        return channel;
+      },
+    },
+  };
+  bot.guilds.cache.set(rawGuild.id, rawGuild);
+  t.mock.method(bot.channels, "fetch", async () => ({
+    guildId: rawGuild.id, type: ChannelType.GuildText, guild: rawGuild, permissionsFor,
+  }));
   const thread = {
     id: threadId, members: { add: async (id) => invited.push(id) },
     send: async (message) => sent.push(message),
   };
-  const parent = {
-    guildId: String(GUILD_ID), type: ChannelType.GuildText,
-    permissionsFor: () => ({ has: () => true }),
-    guild: {
-      members: { fetch: async () => ({ user: { bot: false } }) },
-      roles: { cache: new Collection([[roleId, { members: new Collection([[moderator, {}]]) }]]) },
-    },
-    threads: { create: async (options) => { created.push(options); return thread; } },
-  };
-  t.mock.method(bot.channels, "fetch", async () => parent);
+  // Exercise ticket routing without publishing unrelated activity logs in this fixture.
+  await bot.logs.stop();
   const { interaction, replies } = mockInteraction();
   interaction.client = bot;
   let modal;
@@ -1402,6 +1453,7 @@ test("existing RP panels gain a private court-martial ticket button with nation 
   const fields = (nations) => ({ getTextInputValue: (key) => key === "nations" ? nations : "Private case details @everyone" });
   await assert.rejects(modal.on_submit(interaction, fields("Unregistered nation")), /has no approved players/);
   assert.equal(created.length, 0);
+  assert.equal(textChannels.size, 0);
   await modal.on_submit(interaction, fields("France\nCanada"));
   assert.deepEqual(created, [{ name: "Court-martial", type: ChannelType.PrivateThread, invitable: false }]);
   assert.deepEqual(invited, [String(PLAYER), judge, secondJudge, otherPlayer, moderator]);
@@ -1411,4 +1463,9 @@ test("existing RP panels gain a private court-martial ticket button with nation 
   assert.deepEqual(sent[1].allowedMentions.parse, []);
   assert.match(replies.at(-1)[0], new RegExp(`<#${threadId}>`));
   assert.equal(db.fetchval("SELECT COUNT(*) FROM war_items"), 0);
+  assert.equal(textChannels.get(parentId).name, "court-martial");
+  await modal.on_submit(interaction, fields("France"));
+  assert.deepEqual(createdChannels, ["court-martial", "transcripts"]);
+  assert.equal(textChannels.get(transcriptId).name, "transcripts");
+  assert.ok(textChannels.get(transcriptId).permissionOverwrites.cache.get(rawGuild.id).deny.has(PermissionFlagsBits.ViewChannel));
 });

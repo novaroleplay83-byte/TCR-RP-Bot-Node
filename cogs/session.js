@@ -1,11 +1,13 @@
-import { ChannelType, PermissionFlagsBits, escapeMarkdown } from "discord.js";
+import { ChannelType, OverwriteType, PermissionFlagsBits, escapeMarkdown } from "discord.js";
 import { openPlayerAction } from "../core/command_menu.js";
+import { namedTextChannel } from "../core/discord_channels.js";
 import { mapImageFormat, renderMapVideo } from "../core/map_video.js";
-import { MAX_BUTTONS_PER_PAGE } from "../core/panel_engine.js";
+import { MAX_BODY, MAX_BUTTONS_PER_PAGE, PanelError } from "../core/panel_engine.js";
 import { is_staff, neutralReviewMention, neutralRoleId, requireCommandAccess } from "../core/perms.js";
+import { staffLogChannel } from "../core/rp_logs.js";
 import { banner } from "../core/theme.js";
 import { app_commands, discord, member, ui } from "../runtime/discord.js";
-import { COURT_MARTIAL_EVENT, PROCEDURES, runSessionSetup } from "../ui/session_setup.js";
+import { COURT_MARTIAL_EVENT, MECHANIC_TITLE_LIMIT, PROCEDURES, mechanicDetails, runSessionSetup } from "../ui/session_setup.js";
 import { SessionForm, sessionButton, sessionView } from "../ui/session_ui.js";
 import { WarError } from "../ui/war_ui.js";
 import { now } from "../runtime/values.js";
@@ -51,6 +53,8 @@ const MAX_MAP_BYTES = 5_000_000;
 const PAGE_SIZE = 6;
 const PANEL_PICKER_SIZE = 25;
 const TICKET_MENTIONS_PER_MESSAGE = 50;
+const TICKET_PLAYER_PERMISSIONS = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.SendMessagesInThreads];
+const TICKET_BOT_PERMISSIONS = [...TICKET_PLAYER_PERMISSIONS, PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.ManageThreads];
 const Failure = app_commands.CheckFailure;
 const panelOption = { name: "panel", type: "String", required: true, autocomplete: "panelKeys", max_length: 32 };
 const titleOption = { name: "title", type: "String", required: true, max_length: 100 };
@@ -90,6 +94,10 @@ export class Session {
   static commandGroup = { name: "session", description: "Set up RP panels, world maps and the event timeline" };
   static slashCommands = [
     { name: "create_rp", description: "Start guided setup for a public RP panel", method: "create", permission: "staff" },
+    {
+      name: "mechanic_add", description: "Add a mechanic to an existing RP panel", method: "mechanicAdd", permission: "staff",
+      options: [panelOption, { ...titleOption, max_length: MECHANIC_TITLE_LIMIT }, { name: "details", type: "String", required: true, max_length: MAX_BODY }],
+    },
     { name: "timeline_add", description: "Add a public event to an RP timeline", method: "timelineAdd", permission: "staff", options: [panelOption, dateOption, titleOption, descriptionOption] },
     { name: "timeline_edit", description: "Change a public RP timeline event using its displayed ID", method: "timelineEdit", permission: "staff", options: [panelOption, idOption, dateOption, titleOption, descriptionOption] },
     { name: "timeline_remove", description: "Remove a public RP timeline event using its displayed ID", method: "timelineRemove", permission: "staff", options: [panelOption, idOption] },
@@ -134,6 +142,20 @@ export class Session {
 
   async create(interaction) {
     await runSessionSetup(interaction, this);
+  }
+
+  async mechanicAdd(interaction, panel, title, details) {
+    await requireCommandAccess(interaction, "staff");
+    const mechanic = mechanicDetails(title, details);
+    try {
+      this.bot.panels.store.add_linked_page(interaction.guild_id, panel.trim().toLowerCase(), "mechanics", "mechanic", {
+        ...mechanic, label: mechanic.title,
+      });
+    } catch (error) {
+      if (error instanceof PanelError) throw new Failure(error.message);
+      throw error;
+    }
+    await reply(interaction, `Added **${escapeMarkdown(mechanic.title)}**. Players can open it from **Mechanics** on the RP panel.`);
   }
 
   panelId(guildId, key) {
@@ -460,10 +482,10 @@ export class Session {
     return candidates.filter((_, index) => access[index].status === "fulfilled" && access[index].value);
   }
 
-  async checkDiscussionPlayers(parent, players) {
+  async checkDiscussionPlayers(parent, players, location = "the RP panel channel") {
     const access = await Promise.all(players.map((id) => this.canJoinDiscussion(parent, id)));
     const unavailable = players.filter((_, index) => !access[index]);
-    if (unavailable.length) throw new Failure(`These players need access to the RP panel channel and permission to send messages in threads: ${unavailable.map((id) => `<@${id}>`).join(", ")}.`);
+    if (unavailable.length) throw new Failure(`These players need access to ${location} and permission to send messages in threads: ${unavailable.map((id) => `<@${id}>`).join(", ")}.`);
   }
 
   async inviteDiscussionReviewers(thread, candidates) {
@@ -529,6 +551,7 @@ export class Session {
       });
       const review = await thread.send(this.bot.components.payload({ view: await war.review_view(item) }));
       war.finishProcedure(item, BigInt(thread.id), BigInt(review.id));
+      this.bot.events.publish_nowait("diplomacy_submitted", interaction.guild_id, { itemId });
     } catch (error) {
       if (itemId) this.db.execute("DELETE FROM war_items WHERE id = ? AND status = 'opening'", [itemId]);
       await this.discardDiscussion(thread);
@@ -558,6 +581,23 @@ export class Session {
     return [...players];
   }
 
+  async courtMartialParent(guild) {
+    const channel = await namedTextChannel(guild, "court-martial", {
+      topic: "Open a court-martial ticket from the RP panel or /rp → Diplomacy. Tickets are private threads.",
+      reason: "Court-martial ticket intake",
+      permissionOverwrites: [
+        { id: guild.id, type: OverwriteType.Role, allow: TICKET_PLAYER_PERMISSIONS, deny: [
+          PermissionFlagsBits.SendMessages, PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.ManageThreads,
+        ] },
+        { id: this.bot.user.id, type: OverwriteType.Member, allow: TICKET_BOT_PERMISSIONS },
+      ],
+    });
+    if (!channel.permissionsFor(this.bot.user)?.has(TICKET_BOT_PERMISSIONS)) {
+      throw new Failure("The bot needs View Channel, Read Message History, Create Private Threads, Send Messages in Threads, and Manage Threads in #court-martial.");
+    }
+    return channel;
+  }
+
   async createCourtMartial(interaction, panel, { notes, nations = "" }, sourceChannel = interaction.channel_id) {
     await requireCommandAccess(interaction);
     if (!notes?.trim() || notes.length > MAX_TERMS) throw new Failure(`Enter a reason of 1 to ${MAX_TERMS} characters.`);
@@ -571,8 +611,13 @@ export class Session {
     let thread, reviewers;
     try {
       await interaction.response.defer({ ephemeral: true });
-      const parent = await this.discussionParent(interaction, sourceChannel);
-      await this.checkDiscussionPlayers(parent, players);
+      const source = await this.textChannel(interaction, sourceChannel);
+      const requester = await source.guild.members.fetch(opener);
+      if (!source.permissionsFor(requester)?.has(PermissionFlagsBits.ViewChannel)) {
+        throw new Failure("You need access to the RP panel to open this ticket.");
+      }
+      const parent = await this.courtMartialParent(source.guild);
+      await this.checkDiscussionPlayers(parent, players, "#court-martial");
       const candidates = await this.discussionReviewers(parent, guildId, panelId, players);
       thread = await parent.threads.create({ name: "Court-martial", type: ChannelType.PrivateThread, invitable: false });
       for (const id of players) await thread.members.add(id);
@@ -587,14 +632,18 @@ export class Session {
         });
       }
       await thread.send(this.bot.components.payload({ view: sessionView("Court-martial request", notes) }));
+      await staffLogChannel(this.bot, parent.guild, "transcripts", { files: true }).catch((error) => {
+        console.warn("Could not provision the transcript channel in guild %s: %s", guildId, error.message);
+      });
     } catch (error) {
       await this.discardDiscussion(thread);
       if (error instanceof Failure) throw error;
       console.error("Court-martial ticket setup failed", error);
-      throw new Failure("Discord could not open the court-martial ticket. Check the RP panel channel’s thread permissions and try again.");
+      throw new Failure("Discord could not open the court-martial ticket. Give the bot Manage Channels to create #court-martial and check its thread permissions there.");
     } finally {
       this.openingThreads.delete(lock);
     }
+    this.bot.events.publish_nowait("court_martial_opened", guildId, { threadId: thread.id });
     await reply(interaction, `Court-martial ticket opened in <#${thread.id}>.` +
       (reviewers.length ? "" : " If a Neutral Admin cannot access it, ask a moderator with Manage Threads to add them."));
   }

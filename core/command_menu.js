@@ -341,7 +341,7 @@ class CommandMenu {
   async openAction(interaction, group, command) {
     await requireCommandAccess(interaction, command.permission);
     if (!command.options?.length) {
-      const browsing = { registration: ["pending"], trade: ["mine", "cancel", "review", "confirm", "reject"], war: ["review"], profile: ["participant_diaries"] };
+      const browsing = { registration: ["pending", "approve"], trade: ["mine", "cancel", "review", "confirm", "reject"], war: ["review"], profile: ["participant_diaries"] };
       if ((this.mode === "player" && command.name !== "cancel") || browsing[group.commandGroup.name]?.includes(command.name) || command.name === "create_rp") {
         const guild = this.bot.guilds.cache.get(String(interaction.guild_id));
         await this.bot.runCommand(interaction, group, command, guild, () => undefined);

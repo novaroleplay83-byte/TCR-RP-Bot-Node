@@ -69,7 +69,10 @@ function mockDiscord(t, bot, channels = new Collection()) {
     const deliveries = [];
     const invited = new Set();
     const channel = {
-      id, name, type, parentId, invitable, permissionOverwrites, ownerId: BOT, guildId: String(GUILD),
+      id, name, type, parentId, invitable, ownerId: BOT, guildId: String(GUILD),
+      permissionOverwrites: { cache: new Collection(permissionOverwrites?.map(({ id, type, allow, deny }) => [id, {
+        id, type, allow: new PermissionsBitField(allow), deny: new PermissionsBitField(deny),
+      }])) },
       archived: false, locked: false, deliveries, invited,
       permissionsFor: () => ({ has: () => true }),
       members: { add: async (id) => invited.add(id), remove: async (id) => invited.delete(id) },
@@ -164,7 +167,7 @@ test("applications seed and paginate eligible nations, deliver privately, serial
   const parent = discord.created.find(({ name }) => name === "applications");
   const threads = discord.created.filter(({ type }) => type === ChannelType.PrivateThread);
   assert.equal(discord.created.filter(({ name }) => name === "applications").length, 1);
-  assert.ok(parent.permissionOverwrites[0].deny.includes(PermissionFlagsBits.ManageThreads));
+  assert.ok(parent.permissionOverwrites.cache.get(String(GUILD)).deny.has(PermissionFlagsBits.ManageThreads));
   assert.equal(threads.length, 2);
   assert.equal(threads[0].invitable, false);
   assert.deepEqual([...threads[0].invited], [String(APPLICANT), String(REVIEWER)]);
@@ -216,6 +219,37 @@ test("applications seed and paginate eligible nations, deliver privately, serial
   await reopened.get_cog("Registration").reviews.reviewAccess(former);
   assert.ok(threads.every((thread) => thread.archived && thread.locked && !thread.invited.has(String(REVIEWER))));
   assert.equal(restored.created.length, 0);
+});
+
+test("RP logs reuse staff channels, recreate deleted destinations, and withhold entries from public channels", async (t) => {
+  const bot = new RPBot(":memory:");
+  await bot.load();
+  t.after(() => bot.close());
+  const { channels, created, rawGuild } = mockDiscord(t, bot);
+  const publish = () => bot.events.publish("registration_cancelled", GUILD, { request_id: 1, user_id: APPLICANT });
+  await Promise.all([publish(), publish()]);
+  await Promise.all(bot.logs.pending);
+  const existing = created[0];
+  assert.equal(created.length, 1);
+  assert.equal(existing.name, "registration-logs");
+  assert.equal(existing.deliveries.length, 2);
+  assert.match(existing.deliveries[0].content, /Application #1.*cancelled/);
+  assert.deepEqual(existing.deliveries[0].allowedMentions.parse, []);
+
+  channels.delete(existing.id);
+  await publish();
+  await Promise.all(bot.logs.pending);
+  assert.equal(created.length, 2);
+  assert.equal(created[1].deliveries.length, 1);
+  assert.notEqual(created[1].id, existing.id);
+
+  const publicChannel = await rawGuild.channels.create({ name: "trade-logs", type: ChannelType.GuildText });
+  const warn = t.mock.method(console, "warn", () => {});
+  await bot.events.publish("trade_proposed", GUILD, { offer_id: 1, proposer_id: APPLICANT, recipient_id: SECOND });
+  await Promise.all(bot.logs.pending);
+  assert.equal(publicChannel.deliveries.length, 0);
+  assert.equal(created.length, 3);
+  assert.match(warn.mock.calls[0].arguments.at(-1), /restrict View Channel/);
 });
 
 test("registration migration and CSV replacement preserve old approval IDs and configured usage", async (t) => {

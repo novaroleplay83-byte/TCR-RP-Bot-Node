@@ -262,9 +262,15 @@ export class PanelStore {
       [panel_id],
     );
   }
-  async add_page(
-    guild_id,
-    panel_key,
+  async add_page(guild_id, panel_key, key, options) {
+    const panel = await this.get_panel(guild_id, panel_key);
+    if (!hasValue(panel)) {
+      throw new PanelError(`Panel \`${asText(panel_key)}\` not found.`);
+    }
+    return this.#insertPage(panel, key, options);
+  }
+  #insertPage(
+    panel,
     key,
     {
       title = "",
@@ -275,14 +281,10 @@ export class PanelStore {
       position = null,
     } = {},
   ) {
-    const panel = await this.get_panel(guild_id, panel_key);
-    if (!hasValue(panel)) {
-      throw new PanelError(`Panel \`${asText(panel_key)}\` not found.`);
-    }
     key = check_key(key, "page key");
-    if (hasValue(await this.get_page(panel["id"], key))) {
+    if (this.db.fetchval("SELECT 1 FROM panel_pages WHERE panel_id = ? AND key = ?", [panel.id, key])) {
       throw new PanelError(
-        `Page \`${asText(key)}\` already exists in \`${asText(panel_key)}\`.`,
+        `Page \`${asText(key)}\` already exists in \`${asText(panel.key)}\`.`,
       );
     }
     if (lengthOf(body) > MAX_BODY) {
@@ -300,7 +302,7 @@ export class PanelStore {
     return this.db.execute(
       "INSERT INTO panel_pages (guild_id, panel_id, key, title, body, image_url, position, visible, ephemeral) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       [
-        guild_id,
+        panel.guild_id,
         panel["id"],
         key,
         slice(title, 0, 100),
@@ -311,6 +313,26 @@ export class PanelStore {
         integer(ephemeral),
       ],
     );
+  }
+  add_linked_page(guildId, panelKey, parentKey, keyPrefix, { title, body, label }) {
+    return this.db.transaction(() => {
+      const panel = this.db.fetchone("SELECT * FROM panels WHERE guild_id = ? AND key = ?", [guildId, panelKey]);
+      if (!panel) throw new PanelError(`Panel \`${panelKey}\` not found.`);
+      const parent = this.db.fetchone("SELECT * FROM panel_pages WHERE panel_id = ? AND key = ?", [panel.id, parentKey]);
+      if (!parent?.visible) throw new PanelError(`Page \`${panelKey}/${parentKey}\` is unavailable.`);
+      const pages = this.db.fetchall("SELECT key FROM panel_pages WHERE panel_id = ?", [panel.id]);
+      const links = this.db.fetchall(`
+        SELECT b.target FROM panel_buttons b JOIN panel_pages p ON p.id = b.page_id
+        WHERE p.panel_id = ? AND b.action = 'page'`, [panel.id]);
+      const reserved = new Set([...pages.map(({ key }) => key), ...links.map(({ target }) => target)]);
+      let number = 1;
+      while (reserved.has(`${keyPrefix}-${number}`)) number++;
+      const key = `${keyPrefix}-${number}`;
+      const position = this.db.fetchval("SELECT COALESCE(MAX(position), -1) + 1 FROM panel_buttons WHERE page_id = ?", [parent.id]);
+      this.#insertPage(panel, key, { title, body });
+      this.#insertButton(parent, { label, target: key, position });
+      return key;
+    });
   }
   async update_page(guild_id, panel_key, page_key, fields = {}) {
     const keys = Object.keys(fields);
@@ -384,10 +406,20 @@ export class PanelStore {
     }
     return this.db.fetchall(sql + " ORDER BY position, id", [page_id]);
   }
-  async add_button(
-    guild_id,
-    panel_key,
-    page_key,
+  async add_button(guild_id, panel_key, page_key, options) {
+    const panel = await this.get_panel(guild_id, panel_key);
+    const page = hasValue(panel)
+      ? await this.get_page(panel["id"], page_key)
+      : panel;
+    if (!hasValue(page)) {
+      throw new PanelError(
+        `Page \`${asText(panel_key)}/${asText(page_key)}\` not found.`,
+      );
+    }
+    return this.#insertButton(page, options);
+  }
+  #insertButton(
+    page,
     {
       label,
       emoji = null,
@@ -400,15 +432,6 @@ export class PanelStore {
       position = null,
     } = {},
   ) {
-    const panel = await this.get_panel(guild_id, panel_key);
-    const page = hasValue(panel)
-      ? await this.get_page(panel["id"], page_key)
-      : panel;
-    if (!hasValue(page)) {
-      throw new PanelError(
-        `Page \`${asText(panel_key)}/${asText(page_key)}\` not found.`,
-      );
-    }
     label = slice(label.trim(), 0, 80);
     emoji = check_emoji(emoji);
     if (!hasValue(label) && !hasValue(emoji)) {
@@ -444,7 +467,7 @@ export class PanelStore {
     return this.db.execute(
       "INSERT INTO panel_buttons (guild_id, page_id, label, emoji, style, action, target, text, position, visible, ephemeral) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       [
-        guild_id,
+        page.guild_id,
         page["id"],
         label,
         emoji,

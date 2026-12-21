@@ -1,5 +1,5 @@
 import { ButtonStyle, escapeMarkdown } from "discord.js";
-import { check_key, import_panel, PanelError } from "../core/panel_engine.js";
+import { check_key, import_panel, MAX_BODY, MAX_BUTTONS_PER_PAGE, PanelError } from "../core/panel_engine.js";
 import { NEUTRAL_ADMIN_ROLE_ID, neutralRoleId, NotAuthorized, requireCommandAccess } from "../core/perms.js";
 import { app_commands, channel } from "../runtime/discord.js";
 import { SessionForm, sessionButton, sessionView } from "./session_ui.js";
@@ -11,6 +11,16 @@ export const PROCEDURES = {
   peace: "Peace treaty",
 };
 export const COURT_MARTIAL_EVENT = "session_court_martial";
+export const MECHANIC_TITLE_LIMIT = 80;
+
+export function mechanicDetails(title, body) {
+  title = title.trim();
+  body = body.trim();
+  if (!title || title.length > MECHANIC_TITLE_LIMIT || !body || body.length > MAX_BODY) {
+    throw new app_commands.CheckFailure(`Enter a mechanic name of 1 to ${MECHANIC_TITLE_LIMIT} characters and details of 1 to ${MAX_BODY} characters.`);
+  }
+  return { title, body };
+}
 
 const steps = [
   { title: "RP details", fields: [
@@ -43,6 +53,11 @@ export function sessionPanel(draft) {
     key, title, body: body || "Staff haven’t added details yet.", buttons,
   });
   const procedureButtons = Object.entries(PROCEDURES).map(([key, title]) => pageButton(title, key));
+  const mechanics = [
+    { title: "Mechanic 1", body: draft.mechanic1 },
+    { title: "Mechanic 2", body: draft.mechanic2 },
+    ...(draft.mechanics ?? []),
+  ].map(({ title, body }, index) => page(`mechanic-${index + 1}`, title, body));
   return {
     key: draft.key,
     title: draft.title,
@@ -60,11 +75,8 @@ export function sessionPanel(draft) {
       page("scenario", "RP scenario", draft.scenario),
       page("general", "General rules", draft.general),
       page("fight", "Fight rules", draft.fight),
-      page("mechanics", "Specific mechanics", "Choose a mechanic.", [
-        pageButton("Mechanic 1", "mechanic-1"), pageButton("Mechanic 2", "mechanic-2"),
-      ]),
-      page("mechanic-1", "Mechanic 1", draft.mechanic1),
-      page("mechanic-2", "Mechanic 2", draft.mechanic2),
+      page("mechanics", "Specific mechanics", "Choose a mechanic.", mechanics.map(({ title, key }) => pageButton(title, key))),
+      ...mechanics,
       page("neutral-admins", "Neutral Admins", `<@&${draft.neutralRoleId ?? NEUTRAL_ADMIN_ROLE_ID}> reviews RP requests.`),
       ...(draft.admins?.length ? [{
         ...page("diplomacy-reviewers", "Additional staff invitations", draft.admins.map((id) => `<@${id}>`).join("\n")),
@@ -87,8 +99,9 @@ export function sessionPanel(draft) {
 export async function runSessionSetup(interaction, cog) {
   const owner = interaction.user.id;
   const guildId = interaction.guild_id;
-  const draft = {};
+  const draft = { mechanics: [] };
   const completed = new Set();
+  const extraMechanicsLimit = MAX_BUTTONS_PER_PAGE - 2;
   let publishing = false;
   let saved = false;
   let published = false;
@@ -158,20 +171,40 @@ export async function runSessionSetup(interaction, cog) {
     }));
   }
 
+  async function addMechanic(current) {
+    await check(current);
+    if (publishing || saved) throw new app_commands.CheckFailure("This setup has been saved. Add mechanics under Admin → RP Setup.");
+    await current.response.send_modal(new SessionForm("Add mechanic", [
+      { key: "title", label: "Mechanic name", required: true, short: true, max: MECHANIC_TITLE_LIMIT },
+      { key: "body", label: "Mechanic details", required: true, max: MAX_BODY },
+    ], async (submit, { title, body }) => {
+      await check(submit);
+      if (publishing || saved) throw new app_commands.CheckFailure("This setup has been saved. Add mechanics under Admin → RP Setup.");
+      if (draft.mechanics.length >= extraMechanicsLimit) {
+        throw new app_commands.CheckFailure(`The Mechanics page can have up to ${MAX_BUTTONS_PER_PAGE} buttons.`);
+      }
+      draft.mechanics.push(mechanicDetails(title, body));
+      await show(submit);
+    }));
+  }
+
   async function show(current) {
     const stage = steps.findIndex((_, index) => !completed.has(index));
     const buttons = steps.map(({ title }, index) => sessionButton(title, (click) => openStep(click, index),
       index === stage ? ButtonStyle.Primary : ButtonStyle.Secondary));
     const finish = sessionButton("Publish RP panel", publish, ButtonStyle.Success);
     finish.builder.setDisabled(stage >= 0);
+    const add = sessionButton("Add mechanic", addMechanic);
+    add.builder.setDisabled(draft.mechanics.length >= extraMechanicsLimit);
     const body = [
       ...(draft.title ? [`**${escapeMarkdown(draft.title)}** · <#${draft.channelId}>`, ""] : []),
       ...steps.map(({ title }, index) => `${completed.has(index) ? "✓" : "○"} ${title}`),
+      ...(draft.mechanics.length ? [`Additional mechanics: ${draft.mechanics.length}`] : []),
       "",
       stage >= 0 ? `Next up: ${steps[stage].title}.` : "All steps are complete. Publish when you’re ready.",
     ].join("\n");
     await current.response.send_message({
-      view: sessionView("Create new RP", body, { rows: [buttons, [finish]], owner }),
+      view: sessionView("Create new RP", body, { rows: [buttons, [add, finish]], owner }),
       ephemeral: true,
     });
   }

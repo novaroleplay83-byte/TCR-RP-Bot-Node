@@ -27,7 +27,7 @@ A Node.js 24+ Discord bot built with discord.js 14. It includes registration, ru
 | `/rp` | **My Realm** shows your nation, registration, points, and open trades | Use a shortcut or press a player category button |
 | `/admin` | **Needs Review** shows pending applications, trades and diplomacy requests | Open a queue or press a staff category button |
 
-Discord lists two slash commands, `/rp` and `/admin`. Open **Points → Me** in `/rp` to see your points privately or **Registration → Pending** in `/admin` to review applications.
+Discord lists two slash commands, `/rp` and `/admin`. Open **Points → Me** in `/rp` to see your points privately. In `/admin`, open **Applications** from the home screen or **Registration → Approve**. Select a pending application, choose an available nation from the applicant’s ranked choices, then press **Confirm approval**. Staff can also choose another available nation.
 
 The bot recognizes Celestial's **RP Neutral Admin** role by ID `1580491405342671040`. Installations that lack that role can set their own role under **Admin → Server Settings → Neutral role**. Staff actions accept the recognized role, Discord Administrator or Manage Server, and the configured bot admin accounts. Some server settings require admin access. See [the feature specification](SPEC.md) and [the live test checklist](TEST_CHECKLIST.md).
 
@@ -39,7 +39,7 @@ Run `npm run sync:commands` to refresh the Discord command list without restarti
 
 ## Create an RP
 
-1. Open `/admin` and press **Create new RP**. Choose a name, a panel key and a text channel. Complete the scenario, rules, mechanics, diplomacy and trade forms, then press **Publish RP panel**.
+1. Open `/admin` and press **Create new RP**. Choose a name, a panel key and a text channel. Complete the scenario, rules, diplomacy and trade forms. Use **Add mechanic** for each extra mechanic, then press **Publish RP panel**. To add mechanics after publishing, open **RP Setup → Add mechanic**. Players can find each one under **Mechanics** on the panel.
 2. Use **Admin → Panels** to change the panel’s pages, buttons, styles and visibility. Use **Refresh** to update posted copies. Each player can have up to three diplomacy requests awaiting a decision. If no Neutral Admin can join a discussion thread, staff can still decide the request under **Admin → Diplomacy**.
 3. Use **Admin → RP Setup** to add, edit and remove dated timeline events and to upload, reorder or remove map snapshots for that panel. Timeline and map IDs appear in their player views. Maps accept up to 12 PNG, JPEG or WebP snapshots of up to 5 MB each. **Play map progression** generates an MP4 from two or more snapshots in order. Install FFmpeg with `libx264` on the bot host and put it on `PATH` or set `FFMPEG_PATH` to its executable.
 4. Players can request an escalation, declaration, de-escalation or peace treaty from **War procedures** on the RP panel or **RP → Diplomacy → New request**. They select the other nation’s player, enter the reason or terms, and set the cooldown in minutes. The bot opens a private thread in the RP panel’s channel, tags both players and pings the Neutral Admin role. Give the bot **View Channel**, **Create Private Threads**, **Send Messages in Threads** and **Manage Threads** in the panel’s channel. Invitees need **View Channel** and **Send Messages in Threads** there.
@@ -47,7 +47,9 @@ Run `npm run sync:commands` to refresh the Discord command list without restarti
 
 Each panel has its own timeline and map snapshots. **Players and teams** shows approved registrations for the server, and **Offer a trade** uses the server’s existing trade workflow.
 
-Use **Court-martial** under **War procedures** or **RP → Diplomacy** to open a private ticket. Enter any additional nation names one per line. The bot invites and tags their approved players and pings the Neutral Admin role. Startup adds this button to existing RP panels that use the built-in war procedures.
+Use **Court-martial** under **War procedures** or **RP → Diplomacy** to open a private thread in **#court-martial**. The bot creates or reuses that channel and a staff-only **#transcripts** channel when a ticket opens. Enter additional nation names one per line. The bot invites and tags their approved players and pings the Neutral Admin role. Give the bot **Manage Channels** to create the channels, plus **View Channel**, **Read Message History**, **Create Private Threads**, **Send Messages in Threads**, and **Manage Threads** for the tickets.
+
+RP activity creates staff log channels as needed. The bot uses **#registration-logs**, **#diplomacy-logs**, **#trade-logs**, **#points-logs**, and **#rp-logs**, or a shared log channel already configured in the database. Existing log channels must deny **View Channel** to **@everyone** and restrict explicit viewing access to the bot, the owner, the Neutral Admin role, or roles with **Manage Server**. Give the bot **View Channel**, **Read Message History**, and **Send Messages** in existing log channels.
 
 Staff can open **Participant diaries** from `/admin` to browse public and private diaries by participant. **RP → Profiles → Facts** explains the optional profile fields the bot can fill from RP activity, including nation, points, wins, and milestones. Admins can also add custom facts.
 

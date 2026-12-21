@@ -468,6 +468,7 @@ export class War extends commands.GroupCog {
         [gid, kind, visibility, party_a.id, party_b.id, interaction.user.id, summary, unixTime()],
       );
     });
+    this.bot.events.publish_nowait("diplomacy_submitted", gid, { itemId: item_id });
     const posted = await this._post_review(interaction.guild, await this.item(gid, item_id), cfg);
     if (!posted) {
       const roles = this.bot.guilds.cache.get(String(gid))?.roles.cache;
@@ -598,6 +599,7 @@ export class War extends commands.GroupCog {
       throw new WarError(await this.t(gid, "already_decided"));
     }
     console.info("Diplomacy request %s in guild %s %s by %s", item_id, gid, approve ? "approved" : "denied", interaction.user.id);
+    this.bot.events.publish_nowait("diplomacy_decided", gid, { itemId: item_id, approved: approve, reviewerId: interaction.user.id });
     if (approve && row.visibility === "public") {
       this.bot.events.publish_nowait("diplomacy_changed", gid, {
         description: `${diplomacyTitle(row)} #${item_id} approved.`, reviewer_id: interaction.user.id,
