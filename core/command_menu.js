@@ -58,7 +58,7 @@ const PLAYER_SUMMARIES = {
   profile: "View profiles, edit your bio and visibility, and write diary entries.",
   progress: "Check the current RP day, your own progress and timeline, or public tracks.",
   recap: "Browse published maps and check player levels.",
-  registration: "Apply for a nation, check your application, or cancel a pending request.",
+  registration: "Apply for a nation or RP character and check your application status.",
   rules: "Read published RP rules and mechanics and browse scenario characters.",
   trade: "Offer a trade and check or cancel your open offers.",
   war: "Open a diplomacy request or court-martial ticket, or browse approved wars and treaties.",
@@ -73,6 +73,7 @@ function actionName(name) {
   if (name === "create_rp") return "Create new RP";
   if (name === "rp_progress") return "RP progress";
   if (name === "characters") return "Role Play Characters";
+  if (name === "my_rp_loans") return "My RP loans";
   if (name === "add_tech_points") return "Add Tech Points";
   if (name === "remove_tech_points") return "Remove Tech Points";
   if (name === "court_martial") return "Court-martial";
@@ -246,7 +247,7 @@ class CommandMenu {
     this.categories = new Map(
       [...this.bot.slashCommands.entries()].flatMap(([key, group]) => {
         const commands = group.slashCommands.filter(
-          ({ permission }) => mode === "player" ? !permission : permission === "staff" || permission === "admin",
+          ({ permission, visible }) => mode === "player" ? !permission && (!visible || visible(interaction)) : permission === "staff" || permission === "admin",
         );
         return commands.length ? [[key, { group, commands }]] : [];
       }),
@@ -306,6 +307,9 @@ class CommandMenu {
       name,
       label: actionName(name),
     }));
+    if (isHome && !admin && this.categories.get("registration")?.commands.some(({ name }) => name === "character_tools")) {
+      actions.push({ category: "registration", name: "character_tools", label: "Character tools" });
+    }
     const actionComponentCount = actions.length + Math.ceil(actions.length / BUTTONS_PER_ROW);
     let navigation = buttonRows(categoryButtons);
     let navigationCount = navigation.length + categoryButtons.length;
@@ -340,10 +344,11 @@ class CommandMenu {
     return { view, file };
   }
 
-  async openAction(interaction, group, command) {
+  async openAction(interaction, group, command, initial = new Map()) {
     await requireCommandAccess(interaction, command.permission);
     if (!command.options?.length) {
-      const browsing = { registration: ["pending", "approve"], trade: ["mine", "cancel", "review"], war: ["review"], profile: ["participant_diaries"] };
+      const browsing = { registration: ["pending", "approve"], trade: ["mine", "cancel", "review"], war: ["review"], profile: ["participant_diaries"],
+        session: ["configure_character", "character_applications"] };
       if ((this.mode === "player" && command.name !== "cancel") || browsing[group.commandGroup.name]?.includes(command.name) || command.name === "create_rp") {
         const guild = this.bot.guilds.cache.get(String(interaction.guild_id));
         await this.bot.runCommand(interaction, group, command, guild, () => undefined);
@@ -352,12 +357,11 @@ class CommandMenu {
       await this.confirm(interaction, group, command, new Map());
       return;
     }
-    await interaction.response.send_modal(new CommandActionModal(command, async (submit, fields) => {
+    const options = command.options.filter(({ name }) => !initial.has(name));
+    await interaction.response.send_modal(new CommandActionModal({ ...command, options }, async (submit, fields) => {
       if (!this.owns(submit)) return;
       await requireCommandAccess(submit, command.permission);
-      const data = new Map(
-        command.options.map((option) => [option.name, readActionField(fields, option)]),
-      );
+      const data = new Map([...initial, ...options.map((option) => [option.name, readActionField(fields, option)])]);
       await this.confirm(submit, group, command, data);
     }));
   }
@@ -439,10 +443,10 @@ export async function openCommandMenu(interaction, mode) {
   await interaction.response.send_message({ ...payload, ephemeral: true });
 }
 
-export async function openPlayerAction(interaction, category, name) {
+export async function openPlayerAction(interaction, category, name, initial) {
   const menu = new CommandMenu(interaction, "player");
   const entry = menu.categories.get(category);
   const command = entry?.commands.find((action) => action.name === name);
   if (!command) throw new NotAuthorized("This action is no longer available.");
-  await menu.openAction(interaction, entry.group, command);
+  await menu.openAction(interaction, entry.group, command, initial);
 }

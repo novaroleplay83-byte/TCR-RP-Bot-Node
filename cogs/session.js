@@ -123,6 +123,8 @@ export class Session {
       options: [panelOption, { name: "character_name", type: "String", required: true, max_length: CHARACTER_NAME_LIMIT }, { name: "details", type: "String", required: true, max_length: MAX_BODY }],
     },
     { name: "character_edit", description: "Edit a character profile in an RP scenario", method: "characterEdit", permission: "staff", options: [panelOption] },
+    { name: "configure_character", description: "Set a character’s Discord role, seats, and tools", method: "configureCharacter", permission: "staff" },
+    { name: "character_applications", description: "Review applications and revoke character assignments", method: "characterApplications", permission: "staff" },
     { name: "timeline_add", description: "Add a public event to an RP timeline", method: "timelineAdd", permission: "staff", options: [panelOption, dateOption, titleOption, descriptionOption] },
     { name: "timeline_edit", description: "Change a public RP timeline event using its displayed ID", method: "timelineEdit", permission: "staff", options: [panelOption, idOption, dateOption, titleOption, descriptionOption] },
     { name: "timeline_remove", description: "Remove a public RP timeline event using its displayed ID", method: "timelineRemove", permission: "staff", options: [panelOption, idOption] },
@@ -144,7 +146,7 @@ export class Session {
       session_timeline: this.showTimeline,
       session_maps: this.showMaps,
       session_live_map: (data) => this.showMaps(data, true),
-      session_trade: ({ interaction }) => openPlayerAction(interaction, "trade", "offer"),
+      session_trade: ({ interaction, panel }) => openPlayerAction(interaction, "trade", "offer", new Map([["panel", { value: panel }]])),
       session_my_trades: ({ interaction }) => openPlayerAction(interaction, "trade", "mine"),
       [COURT_MARTIAL_EVENT]: this.openCourtMartial,
       ...Object.fromEntries(Object.keys(PROCEDURES).map((key) => [`session_${key}`, (event) => this.openDiscussion(event, key)])),
@@ -167,6 +169,14 @@ export class Session {
 
   async create(interaction) {
     await runSessionSetup(interaction, this);
+  }
+
+  async configureCharacter(interaction) {
+    await this.bot.get_cog("Characters").configure(interaction);
+  }
+
+  async characterApplications(interaction) {
+    await this.bot.get_cog("Characters").review(interaction);
   }
 
   async mechanicAdd(interaction, panel, title, details) {
@@ -255,6 +265,10 @@ export class Session {
           await click.response.send_message({ view, ephemeral: true });
         };
         rows.push([select]);
+      }
+      const charactersCog = this.bot.get_cog("Characters");
+      if (charactersCog.openCharacters(panel).length) {
+        rows.push([sessionButton("Apply for a character", (click) => charactersCog.apply(click, panel.id))]);
       }
       const view = sessionView(CHARACTERS_TITLE, `**${escapeMarkdown(panel.title || panel.key)}**${entries.length ? "" : "\nNo characters have been added yet."}`, {
         owner: current.user.id, rows,

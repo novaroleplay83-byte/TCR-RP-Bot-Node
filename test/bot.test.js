@@ -25,6 +25,7 @@ import { parse_nation_file } from "../cogs/registration.js";
 import { ApplyView } from "../ui/registration_ui.js";
 import { sessionPanel } from "../ui/session_setup.js";
 import { clockTime } from "../cogs/clock.js";
+import { openCommandMenu } from "../core/command_menu.js";
 
 const GUILD_ID = 123456789012345678n;
 const PLAYER = 222222222222222222n;
@@ -844,7 +845,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
       assert.ok(modal.components.every(({ type }) => type === ComponentType.Label));
     }
   }
-  assert.equal(actionCount, 113);
+  assert.equal(actionCount, 115);
 
   await navigate("registration");
   await click(actionRows().flat().find(({ label }) => label === "Approve"));
@@ -918,7 +919,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
     await click(categoryButton(name), undefined, playerInput);
     playerActionCount += actionRows().flat().length;
   }
-  assert.equal(playerActionCount, 33);
+  assert.equal(playerActionCount, 35);
   await click(categoryButton("profile"), undefined, playerInput);
   await click(actionRows().flat().find(({ label }) => label === "Bio"), undefined, playerInput);
   assert.equal(modal.title, "Your profile bio");
@@ -1284,6 +1285,147 @@ test("player RP menus list only accessible published campaigns and recheck acces
   await assert.rejects(progressPicker.callback(response.interaction, ["spring"]), /no longer available/);
   await progressPicker.callback(response.interaction, ["winter"]);
   assert.match(readText(bot.components.payload({ view: recentView() }).components), /winter · RP progress[\s\S]*Day progress/);
+});
+
+test("RP character approval grants a dedicated role and unlocks only that RP’s configured tools", async (t) => {
+  const bot = await withBot(t);
+  const characters = bot.get_cog("Characters");
+  const registration = bot.get_cog("Registration");
+  const session = bot.get_cog("Session");
+  const trades = bot.get_cog("Trades");
+  const otherId = PLAYER + 1n;
+  const roleId = "712345678901234567";
+  const rawRole = { id: roleId, editable: true, permissions: new PermissionsBitField() };
+  let grantFails = true;
+  const members = new Collection([PLAYER, otherId].map((id) => {
+    const cache = new Collection();
+    return [String(id), { user: { bot: false }, roles: {
+      cache,
+      async add(role) {
+        if (grantFails) throw new Error("Discord role delivery failed");
+        cache.set(role, rawRole);
+      },
+      async remove(role) { cache.delete(role); },
+    } }];
+  }));
+  const roleCache = new Collection();
+  const channels = new Collection();
+  const rawGuild = {
+    id: String(GUILD_ID), channels: { cache: channels },
+    members: { cache: members, fetch: async ({ user }) => members.get(user) },
+    roles: {
+      cache: roleCache,
+      fetch: async (id) => roleCache.get(id),
+      create: async ({ name, permissions }) => {
+        assert.equal(name, "Winter Banking Union");
+        assert.deepEqual(permissions, []);
+        roleCache.set(roleId, rawRole);
+        return rawRole;
+      },
+    },
+  };
+  bot.guilds.cache.set(rawGuild.id, rawGuild);
+  t.mock.method(bot, "get_user", () => ({ send: async () => {} }));
+  t.mock.method(trades.threads, "sync", async () => null);
+  const panels = [];
+  for (const [key, channelId] of [["winter", 10], ["summer", 11]]) {
+    await import_panel(bot.panels.store, GUILD_ID, sessionPanel({
+      key, title: key, characters: [{ title: "Banking Union", body: `Banking for ${key}` }],
+    }));
+    const panel = await bot.panels.store.get_panel(GUILD_ID, key);
+    panels.push(panel);
+    channels.set(String(channelId), { type: ChannelType.GuildText, permissionsFor: () =>
+      new PermissionsBitField([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory]) });
+    bot.db.execute("INSERT INTO panel_messages (guild_id, panel_id, channel_id, message_id) VALUES (?, ?, ?, ?)",
+      [GUILD_ID, panel.id, channelId, channelId + 100]);
+  }
+  const [winter, summer] = panels;
+  const [character] = characters.pages(winter);
+  const staff = member(otherId + 1n, [], true);
+  staff.guild = { ...guild, me: { guild_permissions: { manage_roles: true } } };
+
+  function actor(user) {
+    const { interaction, replies } = mockInteraction(user);
+    interaction.client = bot;
+    interaction.guild = user.guild;
+    interaction.response.send_modal = (modal) => replies.push([{ modal }]);
+    return { interaction, last: () => replies.at(-1)?.[0] };
+  }
+  const controls = ({ view }) => view.children[0].children.flatMap((item) => item.children ?? []);
+  const fields = (values) => ({
+    getTextInputValue: (id) => values[id] ?? "",
+    getStringSelectValues: (id) => values[id] ?? [],
+    getSelectedRoles: () => null,
+    getSelectedUsers: (id) => new Map(values[id].map((userId) => [String(userId), {}])),
+  });
+  const admin = actor(staff);
+  await session.configureCharacter(admin.interaction);
+  await controls(admin.last())[0].callback(admin.interaction, [winter.key]);
+  await controls(admin.last())[0].callback(admin.interaction, [String(character.id)]);
+  const config = admin.last().modal;
+  assert.equal(config.toJSON().components.length, 5);
+  await config.on_submit(admin.interaction, fields({ newRole: "Winter Banking Union", seats: "1", tools: ["fees", "loans"] }));
+  assert.equal(String(characters.config(character.id).role_id), roleId);
+  assert.equal(characters.openCharacters(summer).length, 0);
+
+  const applicant = member();
+  const player = actor(applicant);
+  await openCommandMenu(player.interaction, "player");
+  const homeLabels = () => player.last().view.children.slice(1).flatMap((row) => row.children.map(({ builder }) => builder.data.label));
+  assert.ok(!homeLabels().includes("Character tools"));
+  await registration.applyForCharacter(player.interaction);
+  await controls(player.last())[0].callback(player.interaction, [String(character.id)]);
+  await player.last().modal.on_submit(player.interaction, fields({ note: "I can manage campaign loans." }));
+  const application = characters.activeApplication(GUILD_ID, winter.id, PLAYER);
+  assert.equal(application.status, "pending");
+  await assert.rejects(characters.submitApplication(player.interaction, winter.id, character.id, ""), /already have/);
+  await assert.rejects(characters.requireTool(player.interaction, winter.id, "fees"), /does not have/);
+  await session.characterApplications(admin.interaction);
+  await controls(admin.last())[0].callback(admin.interaction, [String(application.id)]);
+  const approve = controls(admin.last()).find(({ builder }) => builder.data.label === "Approve");
+  await assert.rejects(approve.callback(admin.interaction), /role delivery failed/);
+  assert.equal(characters.application(GUILD_ID, application.id).status, "pending");
+  grantFails = false;
+  await approve.callback(admin.interaction);
+  assert.ok(members.get(String(PLAYER)).roles.cache.has(roleId));
+  assert.equal(characters.application(GUILD_ID, application.id).status, "approved");
+  await assert.rejects(bot.panels.store.delete_panel(GUILD_ID, winter.key), /Resolve active character assignments/);
+  applicant.roles = [{ id: roleId }];
+  const outsider = actor(member(otherId, [{ id: roleId }]));
+  await assert.rejects(characters.requireTool(outsider.interaction, winter.id, "fees"), /does not have/);
+  await assert.rejects(characters.requireTool(player.interaction, summer.id, "fees"), /does not have/);
+  await openCommandMenu(player.interaction, "player");
+  assert.ok(homeLabels().includes("Character tools"));
+  await registration.characterTools(player.interaction);
+  const tools = controls(player.last());
+  assert.deepEqual(tools.map(({ builder }) => builder.data.label), ["Set trade fees", "Issue loans"]);
+  await tools[0].callback(player.interaction);
+  const fee = player.last().modal;
+  await fee.on_submit(player.interaction, fields({ terms: "2 coins per shipment" }));
+  assert.equal(characters.feeTerms(winter.id), "2 coins per shipment");
+  assert.equal(characters.feeTerms(summer.id), "");
+
+  await trades.offer_cmd(player.interaction, member(otherId), winter.key);
+  const offer = player.last().modal;
+  assert.match(readText(offer.toJSON().components), /2 coins per shipment/);
+  await offer.on_submit(player.interaction, fields({ gives: "Ore", wants: "Grain" }));
+  const savedOffer = await trades.offer(GUILD_ID, 1);
+  assert.equal(savedOffer.panel_id, winter.id);
+  await fee.on_submit(player.interaction, fields({ terms: "3 coins per shipment" }));
+  assert.match(trades.rpTerms(await trades.offer(GUILD_ID, savedOffer.id)), /2 coins per shipment/);
+  await assert.rejects(trades.create_offer(player.interaction, otherId, "Ore", "Grain", "",
+    { panelId: winter.id, fee: "2 coins per shipment" }), /fee changed/);
+
+  await tools[1].callback(player.interaction);
+  const loan = player.last().modal;
+  await loan.on_submit(player.interaction, fields({ borrower: [otherId], amount: "100 coins", terms: "110 coins on day 10" }));
+  await registration.myRPLoans(outsider.interaction);
+  assert.match(readText(bot.components.payload(outsider.last()).components), /110 coins on day 10/);
+  await characters.decide(admin.interaction, application.id, "revoked");
+  assert.ok(!members.get(String(PLAYER)).roles.cache.has(roleId));
+  await assert.rejects(fee.on_submit(player.interaction, fields({ terms: "10 coins" })), /does not have/);
+  await openCommandMenu(player.interaction, "player");
+  assert.ok(!homeLabels().includes("Character tools"));
 });
 
 test("RP timeline and map snapshots remain isolated to their panel", async (t) => {

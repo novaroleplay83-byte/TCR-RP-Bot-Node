@@ -1,5 +1,5 @@
 import * as theme from "../core/theme.js";
-import { ChannelType } from "discord.js";
+import { ChannelType, escapeMarkdown } from "discord.js";
 import { fetchChannel } from "../core/discord_channels.js";
 import { TradeThreads } from "../core/trade_threads.js";
 import {
@@ -33,6 +33,7 @@ import { commands } from "../runtime/discord.js";
 import { discord } from "../runtime/discord.js";
 import { is_staff } from "../core/perms.js";
 import { ui } from "../runtime/discord.js";
+import { chooseRPPanel } from "../ui/session_ui.js";
 
 /**
  * Trades: player-to-player item trades with both-sides acceptance, expiry and staff oversight.
@@ -96,6 +97,9 @@ export const MIGRATIONS = [
    );
    CREATE INDEX trade_thread_reviewers_user ON trade_thread_reviewers(user_id, offer_id);
    CREATE INDEX trade_thread_reviewers_check ON trade_thread_reviewers(checked_at);`,
+  `ALTER TABLE trades_offers ADD COLUMN panel_id INTEGER REFERENCES panels(id) ON DELETE SET NULL;
+   ALTER TABLE trades_offers ADD COLUMN rp_title TEXT NOT NULL DEFAULT '';
+   ALTER TABLE trades_offers ADD COLUMN fee_terms TEXT NOT NULL DEFAULT '';`,
 ];
 export const DEFAULT_TEXTS = {
   not_staff: "Only admins and Neutral Admins can do that.",
@@ -149,6 +153,7 @@ export class Trades extends commands.GroupCog {
           required: true,
           description: "Who you want to trade with",
         },
+        { name: "panel", type: "String", max_length: 32, description: "Optional RP panel key. Leave blank to choose from available RPs." },
       ],
     },
     {
@@ -304,7 +309,7 @@ export class Trades extends commands.GroupCog {
       .filter((line) => hasValue(line.trim()))
       .map((line) => line.trim());
   }
-  async create_offer(interaction, recipient_id, gives, wants, note) {
+  async create_offer(interaction, recipient_id, gives, wants, note, scenario) {
     const gid = interaction.guild_id || 0;
     const proposer = interaction.user;
     const [give_items, want_items] = [this._items(gives), this._items(wants)];
@@ -320,12 +325,17 @@ export class Trades extends commands.GroupCog {
     await interaction.response.defer({ ephemeral: true });
     const cfg = await this.settings(gid);
     const tooMany = await this.t(gid, "too_many_open", { max: MAX_OPEN_PER_USER });
+    const panel = scenario && await this.tradePanel(interaction, recipient_id, scenario.panelId);
     const offer_id = this.db.transaction(() => {
       if (this.openOfferCount(gid, proposer.id) >= MAX_OPEN_PER_USER) throw new TradeError(tooMany);
+      const fee = panel ? this.bot.get_cog("Characters").feeTerms(panel.id) : "";
+      if (scenario && scenario.fee !== fee) throw new TradeError("The RP’s trade fee changed. Open a new offer to see the current terms.");
       const createdAt = unixTime();
       const id = this.db.execute(
-        "INSERT INTO trades_offers (guild_id, proposer_id, recipient_id, gives, wants, note, created_at, thread_sync) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
-        [gid, proposer.id, recipient_id, give_items.join("\n"), want_items.join("\n"), (note || "").trim(), createdAt],
+        `INSERT INTO trades_offers (guild_id, proposer_id, recipient_id, gives, wants, note, created_at, thread_sync, panel_id, rp_title, fee_terms)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+        [gid, proposer.id, recipient_id, give_items.join("\n"), want_items.join("\n"), (note || "").trim(), createdAt,
+          panel?.id, panel ? panel.title || panel.key : "", fee],
       );
       const timerId = this.bot.scheduler.schedule(gid, NAMESPACE, EXPIRE_KIND, {
         at: createdAt + (cfg.expiry_hours || DEFAULT_EXPIRY_HOURS) * 3600, payload: { offer_id: id },
@@ -344,6 +354,24 @@ export class Trades extends commands.GroupCog {
     await notice(interaction, thread ? `${submitted}\nOpen <#${thread}> to discuss the trade.` : submitted);
     return offer_id;
   }
+  rpTerms(offer) {
+    if (!offer.rp_title) return "";
+    const title = `**RP** · ${escapeMarkdown(offer.rp_title)}`;
+    return offer.fee_terms ? `${title}\n**Trade fee** · ${escapeMarkdown(offer.fee_terms)}` : title;
+  }
+
+  async tradePanel(interaction, recipientId, panelId) {
+    const [senderPanels, recipientPanels] = await Promise.all([
+      this.bot.panels.playerPanels(interaction),
+      this.bot.panels.playerPanels({ guild_id: interaction.guild_id, user: { id: recipientId } }),
+    ]);
+    const panel = senderPanels.find(({ id }) => id === panelId);
+    if (!panel || !recipientPanels.some(({ id }) => id === panelId)) {
+      throw new TradeError("Both players need access to the selected RP.");
+    }
+    return panel;
+  }
+
   async _offer_view(o, { notify = false } = {}) {
     const { guild_id: gid, id: offer_id } = o;
     const children = [
@@ -360,6 +388,8 @@ export class Trades extends commands.GroupCog {
         }),
       ),
     ];
+    const rpTerms = this.rpTerms(o);
+    if (rpTerms) children.push(theme.text(rpTerms));
     if (notify) children.splice(1, 0, theme.text(`<@${o.recipient_id}> You received a trade offer.`));
     if (o["status"] === "open") {
       children.push(
@@ -543,13 +573,30 @@ export class Trades extends commands.GroupCog {
       reason: "expired",
     });
   }
-  async offer_cmd(interaction, member) {
+  async offer_cmd(interaction, member, panelKey) {
     const run = async () => {
       const gid = interaction.guild_id || 0;
       if (hasValue(member.bot)) {
         throw new TradeError(await this.t(gid, "self_trade"));
       }
       await this._check_new_offer(gid, interaction.user.id, member.id);
+      const panels = await this.bot.panels.playerPanels(interaction);
+      const characters = this.bot.get_cog("Characters");
+      const open = async (current, panel) => {
+        const latest = await this.tradePanel(current, member.id, panel.id);
+        const scenario = { panelId: latest.id, title: latest.title || latest.key, fee: characters.feeTerms(latest.id) };
+        await current.response.send_modal(new OfferModal(this, member.id, scenario));
+      };
+      if (panelKey) {
+        const panel = panels.find(({ key }) => key === panelKey.trim().toLowerCase());
+        if (!panel) throw new TradeError("Choose an RP panel you can access.");
+        return open(interaction, panel);
+      }
+      const scenarios = panels.filter((panel) => characters.feeTerms(panel.id) ||
+        this.bot.panels.store.list_linked_pages(gid, panel.id, panel.home_page, { visible: true }).some(({ key }) => key === "trades"));
+      if (scenarios.length) {
+        return chooseRPPanel(interaction, scenarios, (current, panel) => guarded(current, () => open(current, panel)), "Propose a trade");
+      }
       await interaction.response.send_modal(new OfferModal(this, member.id));
     };
     await guarded(interaction, run);

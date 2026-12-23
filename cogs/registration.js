@@ -344,6 +344,12 @@ export class Registration extends commands.GroupCog {
   };
   static slashCommands = [
     { name: "apply", description: "Rank your nation choices", method: "apply" },
+    { name: "apply_for_a_character", description: "Apply for a character in a specific RP", method: "applyForCharacter" },
+    { name: "character_application_status", description: "Check or withdraw your character application", method: "characterStatus" },
+    { name: "character_tools", description: "Open your approved RP character’s tools", method: "characterTools",
+      visible: (interaction) => interaction.client.get_cog("Characters").assignments(interaction).length > 0 },
+    { name: "my_rp_loans", description: "Review loans issued to or by you in an RP", method: "myRPLoans",
+      visible: (interaction) => interaction.client.get_cog("Characters").hasLoans(interaction) },
     {
       name: "status",
       description: "See your registration status",
@@ -622,6 +628,9 @@ export class Registration extends commands.GroupCog {
       }
     }
     const role_id = parse_role_id(role);
+    if (role_id && this.bot.get_cog("Characters")?.usesRole(role_id)) {
+      throw new RegError("That role belongs to an RP character. Choose a dedicated nation role.");
+    }
     if (
       hasValue(role_id) &&
       hasValue(interaction.guild) &&
@@ -1002,7 +1011,8 @@ export class Registration extends commands.GroupCog {
       if (saved) return saved;
       if (!guild.me.guild_permissions.manage_roles) throw new RegError("I need the Manage Roles permission");
       const existing = guild.find_role(nation.name);
-      const role = existing && !existing.managed && !existing.elevated && existing < guild.me.top_role
+      const role = existing && !existing.managed && !existing.elevated && existing < guild.me.top_role &&
+        !this.bot.get_cog("Characters")?.usesRole(existing.id)
         ? existing
         : await guild.create_role({ name: nation.name, reason: "Nation registration" });
       this.db.execute("UPDATE registration_nations SET role_id = ? WHERE id = ? AND guild_id = ?", [role.id, nationId, guild.id]);
@@ -1208,6 +1218,18 @@ export class Registration extends commands.GroupCog {
   }
   async apply(interaction) {
     await guarded(interaction, () => this.open_apply(interaction));
+  }
+  async applyForCharacter(interaction) {
+    await this.bot.get_cog("Characters").apply(interaction);
+  }
+  async characterStatus(interaction) {
+    await this.bot.get_cog("Characters").status(interaction);
+  }
+  async characterTools(interaction) {
+    await this.bot.get_cog("Characters").openTools(interaction);
+  }
+  async myRPLoans(interaction) {
+    await this.bot.get_cog("Characters").loans(interaction);
   }
   async status(interaction) {
     const page = await this.status_page(
@@ -1425,6 +1447,9 @@ Nickname format: \`${prefixFormat(cfg)}\``,
         for (const [index, nation] of parsed.entries()) {
           if (!replace && byName.get(nation.name.toLowerCase())?.enabled) continue;
           const role = nation.role_id && interaction.guild?.get_role(nation.role_id) ? nation.role_id : null;
+          if (role && this.bot.get_cog("Characters")?.usesRole(role)) {
+            throw new RegError(`The role for ${nation.name} belongs to an RP character. Choose a dedicated nation role.`);
+          }
           this.db.execute(
             "INSERT INTO registration_nations (guild_id, name, tag, capacity, role_id, enabled, position) VALUES (?, ?, ?, ?, ?, 1, ?) " +
             "ON CONFLICT (guild_id, name) DO UPDATE SET tag = excluded.tag, capacity = excluded.capacity, role_id = excluded.role_id, enabled = 1, position = excluded.position",

@@ -548,6 +548,11 @@ export class PanelAdmin extends commands.GroupCog {
     this.bot = bot;
     this.engine = bot.panels;
   }
+  async cog_app_command_error(interaction, error) {
+    if (error.errcode !== 1811 || !error.message.startsWith("Resolve active character assignments")) throw error;
+    const response = interaction.response.is_done() ? interaction.followup.send : interaction.response.send_message;
+    await response(error.message, { ephemeral: true });
+  }
   async interaction_check(interaction) {
     return await staff_only().predicate(interaction);
   }

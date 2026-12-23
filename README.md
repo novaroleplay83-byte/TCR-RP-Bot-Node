@@ -51,6 +51,12 @@ Each panel has its own timeline and map snapshots. **Players and teams** shows a
 
 Every RP panel has a **Role Play Characters** button. Use **Add character** during setup or under **Admin → RP Setup** to give a character a name and details. Use **Edit character** to update an entry. Players see the characters saved for the scenario they open.
 
+To make a character playable, open **`/admin` → RP Setup → Configure character** and select the RP and character. Enter a new Discord role name to have the bot create it, or have a server admin select an existing dedicated role. Give the bot **Manage Roles** and place its role above any existing role it assigns. Set the maximum number of approved players and choose the character’s tools. Enter **0** to close new applications while preserving existing assignments. A character profile can stay informational until you configure it.
+
+Players apply from **`/rp` → Registration → Apply for a character**. Staff approve or deny applications under **`/admin` → RP Setup → Character applications**. Approval grants the Discord role for that character. Staff can open **Approved assignments** in the same menu to revoke an assignment. Revoke active assignments before changing a character’s Discord role or deleting the RP.
+
+Approved players with enabled tools see **Character tools** in **`/rp`**. **Set trade fees** displays the RP’s in-game fee terms on new trade offers and saves those terms with each offer. **Issue loans** records a borrower, amount, and repayment terms. Lenders and borrowers can see those records under **`/rp` → Registration → My RP loans**. Players handle fee collection and loan settlement in the RP.
+
 Players can also open **Role Play Characters** from `/rp` and select a character to read their description privately. When applying for a nation, players choose an RP they can access and confirm they’ve read its current scenario material, including its rules, mechanics, and characters. After staff approve the application, the assigned nation appears on the player’s profile and the approval notice invites them to add a bio.
 
 Neutral Admins can use `/admin` → **Tech Points** to add or remove points for a player in a specific RP. Use the reason to record a contribution, research expense, or upgrade. Players can see their available balances on their own profiles under `/rp` → **Profiles** → **View**.

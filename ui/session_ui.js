@@ -4,17 +4,20 @@ import {
   ChannelType,
   LabelBuilder,
   ModalBuilder,
+  RoleSelectMenuBuilder,
   StringSelectMenuBuilder,
   TextInputBuilder,
   TextInputStyle,
+  TextDisplayBuilder,
   UserSelectMenuBuilder,
 } from "discord.js";
 import { container, text } from "../core/theme.js";
 import { ui } from "../runtime/discord.js";
 
 export class SessionForm extends ui.Modal {
-  constructor(title, fields, submit) {
+  constructor(title, fields, submit, { description } = {}) {
     super({ title });
+    this.description = description;
     this.labels = fields.map((field) => {
       const { key, label, description, value, required = false } = field;
       const row = new LabelBuilder().setLabel(label);
@@ -38,11 +41,21 @@ export class SessionForm extends ui.Modal {
         if (value) select.setDefaultChannels(value);
         return row.setChannelSelectMenuComponent(select);
       }
-      if (field.type === "choice") {
-        return row.setStringSelectMenuComponent(new StringSelectMenuBuilder()
+      if (field.type === "role") {
+        return row.setRoleSelectMenuComponent(new RoleSelectMenuBuilder()
           .setCustomId(key)
-          .setRequired(true)
-          .addOptions(field.options));
+          .setRequired(required)
+          .setMinValues(required ? 1 : 0)
+          .setMaxValues(1));
+      }
+      if (field.type === "choice") {
+        const select = new StringSelectMenuBuilder().setCustomId(key).addOptions(field.options);
+        if (field.multiple) {
+          select.setRequired(false).setMinValues(0).setMaxValues(field.options.length);
+        } else {
+          select.setRequired(true);
+        }
+        return row.setStringSelectMenuComponent(select);
       }
       const input = new TextInputBuilder()
         .setCustomId(key)
@@ -53,21 +66,25 @@ export class SessionForm extends ui.Modal {
       return row.setTextInputComponent(input);
     });
     this.on_submit = (interaction, values) => submit(interaction, Object.fromEntries(
-      fields.map(({ key, type }) => {
+      fields.map(({ key, type, multiple }) => {
         if (type === "users") return [key, [...(values.getSelectedUsers(key)?.keys() ?? [])]];
         if (type === "channel") return [key, values.getSelectedChannels(key)?.first()?.id];
-        if (type === "choice") return [key, values.getStringSelectValues(key)[0]];
+        if (type === "role") return [key, values.getSelectedRoles(key)?.first()?.id];
+        if (type === "choice") {
+          const selected = values.getStringSelectValues(key) ?? [];
+          return [key, multiple ? selected : selected[0]];
+        }
         return [key, values.getTextInputValue(key)?.trim() ?? ""];
       }),
     ));
   }
 
   toJSON() {
-    return new ModalBuilder()
+    const modal = new ModalBuilder()
       .setTitle(this.title)
-      .setCustomId(this.id)
-      .addLabelComponents(this.labels)
-      .toJSON();
+      .setCustomId(this.id);
+    if (this.description) modal.addTextDisplayComponents(new TextDisplayBuilder().setContent(this.description));
+    return modal.addLabelComponents(this.labels).toJSON();
   }
 }
 

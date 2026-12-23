@@ -1,5 +1,5 @@
 import * as theme from "./theme.js";
-import { neutralRoleId, set_neutral_role_id } from "./perms.js";
+import { neutralRoleId, NotAuthorized, set_neutral_role_id } from "./perms.js";
 import { asText } from "../runtime/values.js";
 import { commands } from "../runtime/discord.js";
 import { discord } from "../runtime/discord.js";
@@ -31,6 +31,9 @@ export class Settings extends commands.GroupCog {
     this.bot = bot;
   }
   async neutral_role(interaction, role) {
+    if (this.bot.get_cog("Characters")?.usesRole(role.id)) {
+      throw new NotAuthorized("Choose a dedicated Neutral Admin role. This role belongs to an RP character.");
+    }
     await set_neutral_role_id(this.bot.db, interaction.guild_id, role.id);
     const roles = this.bot.guilds.cache.get(String(interaction.guild_id))?.roles.cache;
     const active = await neutralRoleId(this.bot.db, interaction.guild_id, roles);

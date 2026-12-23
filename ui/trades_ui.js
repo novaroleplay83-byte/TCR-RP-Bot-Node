@@ -1,4 +1,5 @@
 import * as theme from "../core/theme.js";
+import { escapeMarkdown } from "discord.js";
 import {
   asText,
   getLogger,
@@ -10,6 +11,7 @@ import {
 import { discord } from "../runtime/discord.js";
 import { ui } from "../runtime/discord.js";
 import { is_staff } from "../core/perms.js";
+import { SessionForm } from "./session_ui.js";
 
 /**
  * Helpers for the trades cog: errors, notices, persistent accept/decline buttons, modals.
@@ -210,7 +212,8 @@ export class TradeBrowser {
       gives: offer.gives.replaceAll("\n", ", "), wants: offer.wants.replaceAll("\n", ", "), note: offer.note,
     });
     const discussion = offer.thread_parent_id && offer.channel_id && offer.message_id ? `\nOpen <#${offer.channel_id}> to discuss the trade.` : "";
-    await this.render(interaction, `Trade #${id}`, `**${statuses[offer.status] ?? offer.status}**${discussion}\n\n${terms}`, [row(...buttons)], true);
+    const details = [`**${statuses[offer.status] ?? offer.status}**${discussion}`, terms, this.cog.rpTerms(offer)].filter(Boolean);
+    await this.render(interaction, `Trade #${id}`, details.join("\n\n"), [row(...buttons)], true);
   }
 }
 
@@ -236,39 +239,16 @@ export class TextModal extends ui.Modal {
 }
 
 /** What the proposer writes: what they give and what they want, as free text lists. */
-export class OfferModal extends ui.Modal {
-  constructor(cog, other_id) {
-    super({ title: "Propose a trade" });
-    [this.cog, this.other_id] = [cog, other_id];
-    this.gives = new ui.TextInput({
-      label: "You give (one item per line)",
-      style: discord.TextStyle.paragraph,
-      max_length: 800,
-    });
-    this.wants = new ui.TextInput({
-      label: "You want (one item per line)",
-      style: discord.TextStyle.paragraph,
-      max_length: 800,
-    });
-    this.note = new ui.TextInput({
-      label: "Note (optional)",
-      style: discord.TextStyle.paragraph,
-      max_length: 300,
-      required: false,
-    });
-    for (const f of [this.gives, this.wants, this.note]) {
-      this.add_item(f);
-    }
-  }
-  async on_submit(interaction) {
-    await guarded(interaction, () =>
-      this.cog.create_offer(
-        interaction,
-        this.other_id,
-        this.gives.value,
-        this.wants.value,
-        this.note.value,
-      ),
-    );
+export class OfferModal extends SessionForm {
+  constructor(cog, recipientId, scenario) {
+    const fields = [
+      { key: "gives", label: "You give (one item per line)", required: true, max: 800 },
+      { key: "wants", label: "You want (one item per line)", required: true, max: 800 },
+      { key: "note", label: "Note (optional)", max: 300 },
+    ];
+    const description = scenario && cog.rpTerms({ rp_title: scenario.title, fee_terms: scenario.fee });
+    super("Propose a trade", fields, (interaction, { gives, wants, note }) =>
+      guarded(interaction, () => cog.create_offer(interaction, recipientId, gives, wants, note, scenario)),
+    { description });
   }
 }
