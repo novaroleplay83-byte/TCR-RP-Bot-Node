@@ -49,6 +49,12 @@ Players can open **Rules and mechanics** from the `/rp` home screen or **RP → 
 
 Each panel has its own timeline and map snapshots. **Players and teams** shows approved registrations for the server, and **Offer a trade** uses the server’s existing trade workflow.
 
+Every RP panel has a **Role Play Characters** button. Use **Add character** during setup or under **Admin → RP Setup** to give a character a name and details. Use **Edit character** to update an entry. Players see the characters saved for the scenario they open.
+
+Players can also open **Role Play Characters** from `/rp` and select a character to read their description privately. When applying for a nation, players choose an RP they can access and confirm they’ve read its current scenario material, including its rules, mechanics, and characters. After staff approve the application, the assigned nation appears on the player’s profile and the approval notice invites them to add a bio.
+
+Neutral Admins can use `/admin` → **Tech Points** to add or remove points for a player in a specific RP. Use the reason to record a contribution, research expense, or upgrade. Players can see their available balances on their own profiles under `/rp` → **Profiles** → **View**.
+
 Use **Court-martial** under **War procedures** or **RP → Diplomacy** to open a private thread in **#court-martial**. The bot creates or reuses that channel and a staff-only **#transcripts** channel when a ticket opens. Enter additional nation names one per line. The bot invites and tags their approved players and pings the Neutral Admin role. Give the bot **Manage Channels** to create the channels, plus **View Channel**, **Read Message History**, **Create Private Threads**, **Send Messages in Threads**, and **Manage Threads** for the tickets.
 
 RP activity creates staff log channels as needed. The bot uses **#registration-logs**, **#diplomacy-logs**, **#trade-logs**, **#points-logs**, and **#rp-logs**, or a shared log channel already configured in the database. The logs notify Neutral Admins about recorded RP activity when a review notice has yet to reach them. Existing log channels must deny **View Channel** to **@everyone** and restrict explicit viewing access to the bot, the owner, the Neutral Admin role, or roles with **Manage Server**. Give the bot **View Channel**, **Read Message History**, and **Send Messages** in existing log channels.

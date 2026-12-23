@@ -1,4 +1,5 @@
 import * as theme from "../core/theme.js";
+import { escapeMarkdown } from "discord.js";
 import { DiaryModal, diaryList, diaryPage } from "../ui/diary_ui.js";
 import {
   BioModal,
@@ -448,10 +449,25 @@ export class Profiles extends commands.GroupCog {
     );
   }
   async facts_for(gid, owner_id, viewer) {
-    const rows = this.db.fetchall(
+    let rows = this.db.fetchall(
       "SELECT * FROM profiles_facts WHERE guild_id = ? AND user_id = ? ORDER BY key",
       [gid, owner_id],
     );
+    const assignment = this.db.fetchone(`
+      SELECT request.status, nation.name FROM registration_requests request
+      LEFT JOIN registration_nations nation ON nation.guild_id = request.guild_id AND nation.id = request.nation_id
+      WHERE request.guild_id = ? AND request.user_id = ? AND request.status IN ('approved', 'reset')
+      ORDER BY (request.status = 'approved') DESC, request.id DESC LIMIT 1`, [gid, owner_id]);
+    if (assignment?.status === "approved" && assignment.name) {
+      const nation = rows.find(({ key }) => key === "nation");
+      if (nation) nation.value = assignment.name;
+      else {
+        const index = rows.findIndex(({ key }) => key > "nation");
+        rows.splice(index < 0 ? rows.length : index, 0, { key: "nation", value: assignment.name, hidden: 0 });
+      }
+    } else if (assignment?.status === "reset") {
+      rows = rows.filter(({ key, source }) => key !== "nation" || source !== "auto");
+    }
     return [...iterable(rows)].filter((r) =>
       hasValue(this.fact_visible(r, owner_id, viewer)),
     );
@@ -528,7 +544,12 @@ export class Profiles extends commands.GroupCog {
   }
   async profile_view(guild, owner, viewer) {
     const gid = guild.id;
-    const view = new ui.LayoutView({ timeout: null });
+    const techPoints = this.bot.get_cog("TechPoints");
+    const balances = viewer.id === owner.id ? techPoints.balances(gid, owner.id) : [];
+    const profileBalanceLimit = 10;
+    const moreBalances = balances.length > profileBalanceLimit;
+    const view = new ui.LayoutView({ timeout: moreBalances ? 600 : null });
+    if (moreBalances) view.interaction_check = (click) => click.guild_id === gid && click.user.id === owner.id;
     view.includesPrivateProfileData = true;
     const children = [];
     if (!hasValue(await this.profile_visible(gid, owner.id, viewer))) {
@@ -552,7 +573,13 @@ export class Profiles extends commands.GroupCog {
       );
       const facts = await this.facts_for(gid, owner.id, viewer);
       const diplomacy = await this.bot.get_cog("War").profileEntries(gid, owner.id, viewer);
-      view.includesPrivateProfileData = !row.is_public || facts.some((fact) => fact.hidden) || diplomacy.some((entry) => entry.hidden);
+      view.includesPrivateProfileData = !row.is_public || balances.length > 0 || facts.some((fact) => fact.hidden) || diplomacy.some((entry) => entry.hidden);
+      if (balances.length) {
+        const lines = balances.slice(0, profileBalanceLimit).map(({ key, title, balance }) =>
+          `**${escapeMarkdown(title || key)}** · ${balance} available`);
+        children.push(theme.text(`**Tech Points**\n${lines.join("\n")}`));
+        if (moreBalances) children.push(new ui.ActionRow(sessionButton("All Tech Points balances", techPoints.showBalances)));
+      }
       if (diplomacy.length) {
         children.push(theme.text(`**Recent diplomacy**\n${diplomacy.map((entry) => entry.text).join("\n")}`));
       }

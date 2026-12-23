@@ -48,6 +48,7 @@ export const log = getLogger("tcr.panels");
 export const KEY_RE = RegExp("^[a-z0-9_-]{1,32}$");
 export const MAX_BUTTONS_PER_PAGE = 20;
 export const MAX_BODY = 3000;
+export const ROLE_PLAY_CHARACTERS_PAGE = "role-play-characters";
 export const STYLES = {
   primary: discord.ButtonStyle.primary,
   secondary: discord.ButtonStyle.secondary,
@@ -333,6 +334,31 @@ export class PanelStore {
       this.#insertPage(panel, key, { title, body });
       this.#insertButton(parent, { label, target: key, position });
       return key;
+    });
+  }
+  list_linked_pages(guildId, panelId, parentKey, { visible = false } = {}) {
+    return this.db.fetchall(`
+      SELECT DISTINCT child.*
+      FROM panel_pages parent
+      JOIN panel_buttons link ON link.page_id = parent.id AND link.action = 'page'
+      JOIN panel_pages child ON child.panel_id = parent.panel_id AND child.key = link.target
+      WHERE parent.guild_id = ? AND parent.panel_id = ? AND parent.key = ?
+        AND (? = 0 OR (parent.visible = 1 AND link.visible = 1 AND child.visible = 1))
+      ORDER BY link.position, link.id`, [guildId, panelId, parentKey, visible]);
+  }
+  update_linked_page(guildId, panelId, parentKey, pageId, { title, body, label }) {
+    this.db.transaction(() => {
+      if (!this.list_linked_pages(guildId, panelId, parentKey).some(({ id }) => id === pageId)) {
+        throw new PanelError("That page is no longer linked to this section.");
+      }
+      if (lengthOf(body) > MAX_BODY) {
+        throw new PanelError(`Page body is limited to ${MAX_BODY} characters.`);
+      }
+      this.db.execute("UPDATE panel_pages SET title = ?, body = ? WHERE id = ?", [slice(title, 0, 100), body, pageId]);
+      this.db.execute(`
+        UPDATE panel_buttons SET label = ? WHERE action = 'page'
+          AND page_id = (SELECT id FROM panel_pages WHERE panel_id = ? AND key = ?)
+          AND target = (SELECT key FROM panel_pages WHERE id = ?)`, [slice(label.trim(), 0, 80), panelId, parentKey, pageId]);
     });
   }
   async update_page(guild_id, panel_key, page_key, fields = {}) {
@@ -632,7 +658,7 @@ export function _normalize(data) {
     );
     if (
       !hasValue(isInstance(btn_raw, Array)) ||
-      lengthOf(btn_raw) > MAX_BUTTONS_PER_PAGE
+      lengthOf(btn_raw) > MAX_BUTTONS_PER_PAGE + 1
     ) {
       throw new PanelError(
         `Page \`${asText(pkey)}\`: \`buttons\` must be a list of at most ${asText(MAX_BUTTONS_PER_PAGE)}.`,
@@ -707,6 +733,13 @@ export function _normalize(data) {
   }
   out["home_page"] = home;
   for (const p of iterable(out["pages"])) {
+    // Older RP home pages may already have 20 buttons when the character section is added.
+    const hasCharacterSection = p.key === home && p.buttons.some(
+      ({ action, target }) => action === "page" && target === ROLE_PLAY_CHARACTERS_PAGE,
+    );
+    if (p.buttons.length > MAX_BUTTONS_PER_PAGE + Number(hasCharacterSection)) {
+      throw new PanelError(`Page \`${p.key}\`: \`buttons\` must be a list of at most ${MAX_BUTTONS_PER_PAGE}.`);
+    }
     for (const b of iterable(p["buttons"])) {
       if (b["action"] === "page" && !contains(seen, b["target"])) {
         throw new PanelError(
@@ -977,9 +1010,10 @@ export class PanelEngine {
       throw new PanelError("This page is not available.");
     }
     const buttons = await this.store.list_buttons(page["id"], true);
+    const emptyCharacterSection = page.key === ROLE_PLAY_CHARACTERS_PAGE && !buttons.length;
     return this._compose(panel, {
       title: page["title"],
-      body: page["body"],
+      body: page["body"] || (emptyCharacterSection ? "No characters have been added yet." : ""),
       progress: page.key === panel.home_page ? this.bot.get_cog("Clock")?.panelProgress(panel) : null,
       image_url: page["image_url"],
       buttons: [...iterable(buttons)],

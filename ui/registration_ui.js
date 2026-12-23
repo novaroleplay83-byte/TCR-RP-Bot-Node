@@ -140,7 +140,7 @@ export class ApplyView extends dui.LayoutView {
       if (!this.draft.picks.length) {
         throw new RegError(await this.cog.t(interaction.guild_id || 0, "need_first_choice_msg"));
       }
-      await this.cog.submit(interaction, [...this.draft.picks], this.draft.note);
+      await this.cog.submit(interaction, [...this.draft.picks], this.draft.note, this.draft.panelId);
       this.stop();
     };
     await guarded(interaction, run);

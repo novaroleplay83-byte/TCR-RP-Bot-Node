@@ -1,4 +1,5 @@
 import { Events, escapeMarkdown } from "discord.js";
+import { ROLE_PLAY_CHARACTERS_PAGE } from "../core/panel_engine.js";
 import { progress_bar } from "../core/theme.js";
 import { app_commands, ui } from "../runtime/discord.js";
 import { now } from "../runtime/values.js";
@@ -296,8 +297,14 @@ export class Clock {
         this.arm(guild_id, panel_id);
       }
     });
-    const messages = this.db.fetchall("SELECT guild_id, panel_id FROM rp_clock_messages UNION SELECT guild_id, panel_id FROM panel_messages");
-    for (const { guild_id, panel_id } of messages) await this.refresh(guild_id, panel_id);
+    const messages = this.db.fetchall(`
+      SELECT posts.guild_id, posts.panel_id, characters.id IS NOT NULL AS has_characters
+      FROM (SELECT guild_id, panel_id FROM rp_clock_messages UNION SELECT guild_id, panel_id FROM panel_messages) posts
+      LEFT JOIN panel_pages characters ON characters.panel_id = posts.panel_id AND characters.key = ?
+    `, [ROLE_PLAY_CHARACTERS_PAGE]);
+    for (const { guild_id, panel_id, has_characters } of messages) {
+      await this.refresh(guild_id, panel_id, { refreshPanel: Boolean(has_characters) });
+    }
   }
 
   async refreshGuild(gid) {
@@ -305,7 +312,7 @@ export class Clock {
     for (const { panel_id } of messages) await this.refresh(gid, panel_id);
   }
 
-  refresh(gid, panelId) {
+  refresh(gid, panelId, { refreshPanel = false } = {}) {
     const current = this.refreshing.get(panelId);
     const next = (current ?? Promise.resolve()).then(async () => {
       const entry = this.db.fetchone("SELECT * FROM panels WHERE guild_id = ? AND id = ?", [gid, panelId]);
@@ -323,7 +330,7 @@ export class Clock {
         }
       }
       const guild = this.bot.get_guild(gid);
-      if (guild && this.hasPublicProgress(entry)) {
+      if (guild && (refreshPanel || this.hasPublicProgress(entry))) {
         await this.bot.panels.refresh(guild, entry.key, { dropForbidden: false });
       }
     }).catch((error) => console.error("Could not update RP tracker", panelId, error.message)).finally(() => {

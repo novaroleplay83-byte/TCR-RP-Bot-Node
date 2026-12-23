@@ -47,7 +47,8 @@ const CATEGORY_DETAILS = {
   recap: { title: "Recaps", emoji: "📜", summary: "Manage maps, run recap events, and configure level thresholds." },
   registration: { title: "Registration", emoji: "📝", summary: "Review applications, manage nations and capacity, and configure registration." },
   rules: { title: "Rules", emoji: "📖", summary: "Edit rule pages, set their visibility and order, and publish the rules panel." },
-  session: { title: "RP Setup", emoji: "🧭", summary: "Create a public RP panel and manage its world map snapshots and event timeline." },
+  session: { title: "RP Setup", emoji: "🧭", summary: "Create RP panels and manage their characters, world maps, and event timelines." },
+  tech_points: { title: "Tech Points", emoji: "🔬", summary: "Award Tech Points for RP contributions or deduct them for research and upgrades." },
   trade: { title: "Trades", emoji: "🤝", summary: "Review player trades and configure the trade channel and offer expiry." },
   war: { title: "Diplomacy", emoji: "⚔️", summary: "Manage declarations, agreements, and ceasefires, and configure diplomacy channels." },
 };
@@ -58,7 +59,7 @@ const PLAYER_SUMMARIES = {
   progress: "Check the current RP day, your own progress and timeline, or public tracks.",
   recap: "Browse published maps and check player levels.",
   registration: "Apply for a nation, check your application, or cancel a pending request.",
-  rules: "Read the published RP rules and mechanics.",
+  rules: "Read published RP rules and mechanics and browse scenario characters.",
   trade: "Offer a trade and check or cancel your open offers.",
   war: "Open a diplomacy request or court-martial ticket, or browse approved wars and treaties.",
 };
@@ -71,6 +72,9 @@ function labelFor(name) {
 function actionName(name) {
   if (name === "create_rp") return "Create new RP";
   if (name === "rp_progress") return "RP progress";
+  if (name === "characters") return "Role Play Characters";
+  if (name === "add_tech_points") return "Add Tech Points";
+  if (name === "remove_tech_points") return "Remove Tech Points";
   if (name === "court_martial") return "Court-martial";
   if (name === "text") return "Edit wording";
   if (name === "texts") return "List wording keys";

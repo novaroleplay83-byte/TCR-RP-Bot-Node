@@ -1,4 +1,4 @@
-import { ChannelType, OverwriteType, PermissionFlagsBits } from "discord.js";
+import { ChannelType, OverwriteType, PermissionFlagsBits, escapeMarkdown } from "discord.js";
 import { fetchChannel, KeyedQueue, namedTextChannel } from "./discord_channels.js";
 import { neutralRoleId } from "./perms.js";
 import { NO_MENTIONS, reviewMentions } from "./private_threads.js";
@@ -66,6 +66,8 @@ const logEntries = {
   "points-logs": {
     points_changed: ({ user_id, delta, total }) => `<@${user_id}> ${delta >= 0 ? "gained" : "lost"} ${Math.abs(delta)} points (${total} total).`,
     points_win_recorded: ({ user_id }) => `Win recorded for <@${user_id}>.`,
+    tech_points_changed: ({ userId, actorId, scenario, delta, balance, reason }) =>
+      `<@${actorId}> ${delta > 0 ? "awarded" : "deducted"} ${Math.abs(delta)} Tech Points for <@${userId}> in **${escapeMarkdown(scenario)}** (${balance} available).${reason ? `\nReason: ${escapeMarkdown(reason)}` : ""}`,
   },
   "rp-logs": {
     progress_changed: ({ user_id }) => `Progress updated for <@${user_id}>.`,

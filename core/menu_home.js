@@ -44,6 +44,7 @@ export async function playerHome(bot, guildId, userId) {
       { category: "points", name: "me", label: "My points" },
       { category: "trade", name: "mine", label: "My trades" },
       { category: "rules", name: "list", label: "Rules and mechanics" },
+      { category: "rules", name: "characters", label: "Role Play Characters" },
       { category: "progress", name: "rp_progress", label: "RP progress" },
     ],
   };

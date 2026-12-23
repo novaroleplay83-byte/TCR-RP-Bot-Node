@@ -1,7 +1,10 @@
 import * as theme from "../core/theme.js";
+import { escapeMarkdown } from "discord.js";
 import { readFileSync } from "node:fs";
 import { KeyedQueue } from "../core/discord_channels.js";
 import { ApplicationReview } from "../core/application_review.js";
+import { openPlayerAction } from "../core/command_menu.js";
+import { RegistrationBriefing } from "../core/registration_briefing.js";
 import {
   ApplyView,
   AssignView,
@@ -117,6 +120,14 @@ export const MIGRATIONS = [
    CREATE INDEX registration_thread_reviewers_check ON registration_thread_reviewers(checked_at);
    CREATE INDEX registration_review_sync ON registration_requests(review_sync, review_attempt_at) WHERE review_sync = 1;
    CREATE INDEX registration_nation_usage ON registration_requests(guild_id, nation_id) WHERE status = 'approved';`,
+  `ALTER TABLE registration_requests ADD COLUMN panel_id INTEGER REFERENCES panels(id) ON DELETE SET NULL;
+   CREATE TABLE registration_briefings (
+     guild_id INTEGER NOT NULL,
+     user_id INTEGER NOT NULL,
+     panel_id INTEGER NOT NULL,
+     fingerprint TEXT NOT NULL,
+     PRIMARY KEY (guild_id, user_id, panel_id)
+   );`,
 ];
 export const DEFAULT_TEXTS = {
   apply_title: "Choose your nation",
@@ -146,6 +157,7 @@ export const DEFAULT_TEXTS = {
   review_denied: "Denied by {reviewer}. Reason: {reason}",
   review_cancelled: "Cancelled by the player.",
   approved_dm: "You were accepted into **{nation}** on {guild}. Welcome!",
+  profile_prompt: "Your assigned nation is on your profile. Open `/rp` → **Profiles** → **Bio** to add anything you’d like to share.",
   denied_dm: "Your registration on {guild} was denied. Reason: {reason}",
   default_deny_reason: "No reason given.",
   status_none: "You have not registered yet.",
@@ -460,6 +472,7 @@ export class Registration extends commands.GroupCog {
     this.bot = bot;
     this.db = bot.db;
     this.reviews = new ApplicationReview(this);
+    this.briefing = new RegistrationBriefing(this);
     this.memberUpdates = new KeyedQueue();
     this.roleUpdates = new KeyedQueue();
   }
@@ -674,14 +687,23 @@ export class Registration extends commands.GroupCog {
       this.db.execute("UPDATE registration_settings SET roster_initialized = 1 WHERE guild_id = ?", [guildId]);
     });
   }
-  async open_apply(interaction) {
-    let labels;
+  async checkApplicationOpen(interaction) {
     const gid = interaction.guild_id;
     const cfg = await this.settings(gid);
     if (!cfg.is_open) throw new RegError(await this.t(gid, "closed_msg"));
     const approved = await this._approved(gid, interaction.user.id);
     if (approved) throw new RegError(await this.t(gid, "already_registered_msg", { nation: approved.nation }));
     if (await this._pending(gid, interaction.user.id)) throw new RegError(await this.t(gid, "already_pending_msg"));
+    return cfg;
+  }
+  async open_apply(interaction, panelKey) {
+    await this.checkApplicationOpen(interaction);
+    await this.briefing.open(interaction, panelKey);
+  }
+  async showApplication(interaction, panel, edit) {
+    let labels;
+    const gid = interaction.guild_id;
+    const cfg = await this.checkApplicationOpen(interaction);
     this.initializeRoster(gid);
     const nations = (await this.nations(gid, { enabled_only: true })).filter(
       (nation) => nation.capacity === 0 || nation.used < nation.capacity,
@@ -707,7 +729,7 @@ export class Registration extends commands.GroupCog {
     })();
     labels = {
       title: labels["apply_title"],
-      intro: labels["apply_intro"],
+      intro: panel ? `**${escapeMarkdown(panel.title || panel.key)}**\n${labels["apply_intro"]}` : labels["apply_intro"],
       placeholder: labels["rank_placeholder"],
       submit: labels["submit_button"],
       cancel: labels["cancel_button"],
@@ -718,10 +740,12 @@ export class Registration extends commands.GroupCog {
       nations,
       cfg["max_choices"],
       labels,
+      { picks: [], note: "", panelId: panel?.id ?? null },
     );
-    await interaction.response.send_message({ view, ephemeral: true });
+    if (edit) await interaction.response.edit_message({ view });
+    else await interaction.response.send_message({ view, ephemeral: true });
   }
-  async submit(interaction, choices, note = "") {
+  async submit(interaction, choices, note = "", panelId = null) {
     const gid = interaction.guild_id;
     const uid = interaction.user.id;
     const cfg = await this.settings(gid);
@@ -729,6 +753,7 @@ export class Registration extends commands.GroupCog {
     if (!choices.length) throw new RegError(await this.t(gid, "need_first_choice_msg"));
     if (choices.length > cfg.max_choices) throw new RegError("Too many nation choices.");
     if (new Set(choices.map(String)).size !== choices.length) throw new RegError(await this.t(gid, "duplicate_msg"));
+    const panel = await this.briefing.availablePanel(interaction, panelId);
     await interaction.response.defer({ ephemeral: true });
 
     const result = this.db.transaction(() => {
@@ -740,14 +765,15 @@ export class Registration extends commands.GroupCog {
       if (this.db.fetchval("SELECT 1 FROM registration_requests WHERE guild_id = ? AND user_id = ? AND status = 'pending'", [gid, uid])) {
         return { error: "already_pending_msg" };
       }
+      this.briefing.requireCompleted(interaction, panel);
       for (const id of choices) {
         const nation = this.nationUsage(gid, id);
         if (!nation?.enabled) return { error: "unavailable_msg" };
         if (nation.capacity > 0 && nation.used >= nation.capacity) return { error: "nation_full_msg", values: { nation: nation.name } };
       }
       const id = this.db.execute(
-        "INSERT INTO registration_requests (guild_id, user_id, choices, base_name, created_at, application_note, review_sync) VALUES (?, ?, ?, ?, ?, ?, 1)",
-        [gid, uid, dumps(choices), interaction.user.display_name, unixTime(), note.trim().slice(0, 1000)],
+        "INSERT INTO registration_requests (guild_id, user_id, choices, base_name, created_at, application_note, panel_id, review_sync) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
+        [gid, uid, dumps(choices), interaction.user.display_name, unixTime(), note.trim().slice(0, 1000), panelId],
       );
       return { id };
     });
@@ -960,7 +986,10 @@ export class Registration extends commands.GroupCog {
     const notified = await this.finishReview(guild, req, await this.t(gid, "review_approved", {
       nation: nation.name, reviewer: "staff",
     }));
-    if (!notified) await this._dm(req.user_id, await this.t(gid, "approved_dm", { nation: nation.name, guild: guild?.name ?? "" }));
+    if (!notified) {
+      const approval = await this.t(gid, "approved_dm", { nation: nation.name, guild: guild?.name ?? "" });
+      await this._dm(req.user_id, `${approval}\n\n${await this.t(gid, "profile_prompt")}`);
+    }
     const lines = [await this.t(gid, "approved_msg", { user: "<@" + req.user_id + ">", nation: nation.name })];
     for (const problem of warnings) lines.push(await this.t(gid, "role_warning", { problem }));
     await this.say(interaction, lines.join("\n"));
@@ -1143,9 +1172,7 @@ export class Registration extends commands.GroupCog {
     if (hasValue(approved)) {
       return new PageContent({
         title,
-        body: await this.t(gid, "status_approved", {
-          nation: approved["nation"],
-        }),
+        body: `${await this.t(gid, "status_approved", { nation: approved.nation })}\n\n${await this.t(gid, "profile_prompt")}`,
       });
     }
     const pending = await this._pending(gid, uid);
@@ -1177,7 +1204,7 @@ export class Registration extends commands.GroupCog {
     if (!interaction || hasValue(interaction.response.is_done())) {
       return;
     }
-    await guarded(interaction, () => this.open_apply(interaction));
+    await guarded(interaction, () => this.open_apply(interaction, event.get("panel")));
   }
   async apply(interaction) {
     await guarded(interaction, () => this.open_apply(interaction));
@@ -1192,10 +1219,12 @@ export class Registration extends commands.GroupCog {
         interaction,
       ),
     );
-    await interaction.response.send_message({
-      view: theme.notice_view(page.title, page.body),
-      ephemeral: true,
-    });
+    const approved = await this._approved(interaction.guild_id, interaction.user.id);
+    const view = approved ? sessionView(page.title, page.body, {
+      owner: interaction.user.id,
+      rows: [[sessionButton("Edit profile bio", (click) => openPlayerAction(click, "profile", "bio"))]],
+    }) : theme.notice_view(page.title, page.body);
+    await interaction.response.send_message({ view, ephemeral: true });
   }
   async cancel(interaction) {
     await guarded(interaction, () => this.cancel_request(interaction));

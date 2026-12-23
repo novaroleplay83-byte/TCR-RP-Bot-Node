@@ -2,14 +2,17 @@ import { ChannelType, OverwriteType, PermissionFlagsBits, escapeMarkdown } from 
 import { openPlayerAction } from "../core/command_menu.js";
 import { namedTextChannel } from "../core/discord_channels.js";
 import { mapImageFormat, renderMapVideo } from "../core/map_video.js";
-import { MAX_BODY, MAX_BUTTONS_PER_PAGE, PanelError } from "../core/panel_engine.js";
+import { MAX_BODY, MAX_BUTTONS_PER_PAGE, PanelError, ROLE_PLAY_CHARACTERS_PAGE } from "../core/panel_engine.js";
 import { is_staff, neutralRoleId, requireCommandAccess } from "../core/perms.js";
 import { reviewMentions } from "../core/private_threads.js";
 import { staffLogChannel } from "../core/rp_logs.js";
 import { banner } from "../core/theme.js";
 import { app_commands, discord, member, ui } from "../runtime/discord.js";
-import { COURT_MARTIAL_EVENT, MECHANIC_TITLE_LIMIT, PROCEDURES, mechanicDetails, runSessionSetup } from "../ui/session_setup.js";
-import { SessionForm, sessionButton, sessionView } from "../ui/session_ui.js";
+import {
+  CHARACTERS_TITLE, CHARACTER_NAME_LIMIT, COURT_MARTIAL_EVENT, MECHANIC_TITLE_LIMIT, PROCEDURES,
+  characterDetails, characterForm, chooseCharacter, mechanicDetails, runSessionSetup,
+} from "../ui/session_setup.js";
+import { chooseRPPanel, SessionForm, sessionButton, sessionView } from "../ui/session_ui.js";
 import { WarError } from "../ui/war_ui.js";
 import { now } from "../runtime/values.js";
 import { MAX_TERMS } from "./war.js";
@@ -47,6 +50,22 @@ export const MIGRATIONS = [`
         AND b.target IN (${procedureEvents.map((event) => `'${event}'`).join(", ")}))
     AND NOT EXISTS (SELECT 1 FROM panel_buttons b WHERE b.page_id = p.id AND b.target = '${COURT_MARTIAL_EVENT}')
     AND (SELECT COUNT(*) FROM panel_buttons b WHERE b.page_id = p.id) < ${MAX_BUTTONS_PER_PAGE};
+`, `
+  INSERT INTO panel_pages (guild_id, panel_id, key, title, position)
+  SELECT panel.guild_id, panel.id, '${ROLE_PLAY_CHARACTERS_PAGE}', '${CHARACTERS_TITLE}',
+    (SELECT MAX(position) + 1 FROM panel_pages WHERE panel_id = panel.id)
+  FROM panels panel
+  WHERE EXISTS (SELECT 1 FROM panel_pages WHERE panel_id = panel.id AND key = 'scenario')
+    AND EXISTS (SELECT 1 FROM panel_pages WHERE panel_id = panel.id AND key = 'mechanics')
+  ON CONFLICT (panel_id, key) DO NOTHING;
+
+  INSERT INTO panel_buttons (guild_id, page_id, label, action, target, position)
+  SELECT panel.guild_id, home.id, '${CHARACTERS_TITLE}', 'page', '${ROLE_PLAY_CHARACTERS_PAGE}',
+    COALESCE((SELECT MAX(position) FROM panel_buttons WHERE page_id = home.id), -1) + 1
+  FROM panels panel
+  JOIN panel_pages home ON home.panel_id = panel.id AND home.key = panel.home_page
+  JOIN panel_pages characters ON characters.panel_id = panel.id AND characters.key = '${ROLE_PLAY_CHARACTERS_PAGE}'
+  WHERE NOT EXISTS (SELECT 1 FROM panel_buttons WHERE page_id = home.id AND action = 'page' AND target = characters.key);
 `];
 
 const MAX_MAPS = 12;
@@ -99,6 +118,11 @@ export class Session {
       name: "mechanic_add", description: "Add a mechanic to an existing RP panel", method: "mechanicAdd", permission: "staff",
       options: [panelOption, { ...titleOption, max_length: MECHANIC_TITLE_LIMIT }, { name: "details", type: "String", required: true, max_length: MAX_BODY }],
     },
+    {
+      name: "character_add", description: "Add a character profile to an RP scenario", method: "characterAdd", permission: "staff",
+      options: [panelOption, { name: "character_name", type: "String", required: true, max_length: CHARACTER_NAME_LIMIT }, { name: "details", type: "String", required: true, max_length: MAX_BODY }],
+    },
+    { name: "character_edit", description: "Edit a character profile in an RP scenario", method: "characterEdit", permission: "staff", options: [panelOption] },
     { name: "timeline_add", description: "Add a public event to an RP timeline", method: "timelineAdd", permission: "staff", options: [panelOption, dateOption, titleOption, descriptionOption] },
     { name: "timeline_edit", description: "Change a public RP timeline event using its displayed ID", method: "timelineEdit", permission: "staff", options: [panelOption, idOption, dateOption, titleOption, descriptionOption] },
     { name: "timeline_remove", description: "Remove a public RP timeline event using its displayed ID", method: "timelineRemove", permission: "staff", options: [panelOption, idOption] },
@@ -157,6 +181,87 @@ export class Session {
       throw error;
     }
     await reply(interaction, `Added **${escapeMarkdown(mechanic.title)}**. Players can open it from **Mechanics** on the RP panel.`);
+  }
+
+  async characterAdd(interaction, panel, name, details) {
+    await requireCommandAccess(interaction, "staff");
+    const character = characterDetails(name, details);
+    try {
+      this.bot.panels.store.add_linked_page(interaction.guild_id, panel.trim().toLowerCase(), ROLE_PLAY_CHARACTERS_PAGE, "character", {
+        ...character, label: character.title,
+      });
+    } catch (error) {
+      if (error instanceof PanelError) throw new Failure(error.message);
+      throw error;
+    }
+    await reply(interaction, `Added **${escapeMarkdown(character.title)}** under **${CHARACTERS_TITLE}**.`);
+  }
+
+  async characterEdit(interaction, panel) {
+    await requireCommandAccess(interaction, "staff");
+    const guildId = interaction.guild_id;
+    const panelId = this.panelId(guildId, panel);
+    const store = this.bot.panels.store;
+    const list = () => store.list_linked_pages(guildId, panelId, ROLE_PLAY_CHARACTERS_PAGE);
+    await chooseCharacter(interaction, list(), async (click, { id }) => {
+      await requireCommandAccess(click, "staff");
+      const character = list().find((entry) => entry.id === id);
+      if (!character) throw new Failure("That character is no longer on this RP panel.");
+      await click.response.send_modal(characterForm(character, async (submit, { title, body }) => {
+        if (submit.user.id !== interaction.user.id || submit.guild_id !== guildId) {
+          throw new Failure("Open your own RP Setup to edit a character.");
+        }
+        await requireCommandAccess(submit, "staff");
+        const updated = characterDetails(title, body);
+        try {
+          store.update_linked_page(guildId, panelId, ROLE_PLAY_CHARACTERS_PAGE, id, { ...updated, label: updated.title });
+        } catch (error) {
+          if (error instanceof PanelError) throw new Failure(error.message);
+          throw error;
+        }
+        await reply(submit, `Updated **${escapeMarkdown(updated.title)}** under **${CHARACTERS_TITLE}**.`);
+      }));
+    });
+  }
+
+  async openCharacters(interaction) {
+    const { store } = this.bot.panels;
+    const available = async (current) => (await this.bot.panels.playerPanels(current)).filter((panel) =>
+      store.list_linked_pages(panel.guild_id, panel.id, panel.home_page, { visible: true })
+        .some(({ key }) => key === ROLE_PLAY_CHARACTERS_PAGE));
+    const panels = await available(interaction);
+    if (!panels.length) throw new Failure("There are no published RP character lists you can view yet.");
+    const getPanel = async (current, id) => {
+      const panel = (await available(current)).find((entry) => entry.id === id);
+      if (!panel) throw new Failure("This RP character list is no longer available.");
+      return panel;
+    };
+    const characters = (panel) => store.list_linked_pages(panel.guild_id, panel.id, ROLE_PLAY_CHARACTERS_PAGE, { visible: true });
+
+    await chooseRPPanel(interaction, panels, async (current, { id }, edit) => {
+      const panel = await getPanel(current, id);
+      const entries = characters(panel);
+      const rows = [];
+      if (entries.length) {
+        const select = new ui.Select({
+          placeholder: "Choose a character", min_values: 1, max_values: 1,
+          options: entries.map(({ id, title, key }) => ({ value: String(id), label: title || key })),
+        });
+        select.callback = async (click, [characterId]) => {
+          const latest = await getPanel(click, id);
+          const character = characters(latest).find((entry) => String(entry.id) === characterId);
+          if (!character) throw new Failure("This character is no longer available.");
+          const view = await this.bot.panels.build_view(click.guild, click.user, latest.key, character.key);
+          await click.response.send_message({ view, ephemeral: true });
+        };
+        rows.push([select]);
+      }
+      const view = sessionView(CHARACTERS_TITLE, `**${escapeMarkdown(panel.title || panel.key)}**${entries.length ? "" : "\nNo characters have been added yet."}`, {
+        owner: current.user.id, rows,
+      });
+      if (edit) await current.response.edit_message({ view });
+      else await current.response.send_message({ view, ephemeral: true });
+    }, CHARACTERS_TITLE);
   }
 
   panelId(guildId, key) {

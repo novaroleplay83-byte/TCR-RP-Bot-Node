@@ -248,6 +248,8 @@ export class ApplicationReview {
         { name: "Ranked nation choices", value: choices.slice(0, 1024) },
         { name: "Application note", value: escapeMarkdown(request.application_note || "No note provided.").slice(0, 1024) },
       );
+    const scenario = request.panel_id && this.db.fetchval("SELECT title FROM panels WHERE guild_id = ? AND id = ?", [guildId, request.panel_id]);
+    if (scenario) embed.addFields({ name: "RP scenario", value: escapeMarkdown(scenario).slice(0, 1024) });
     const body = await this.registration.t(guildId, "review_body", { user: "<@" + applicant + ">", choices });
     embed.setDescription((body || "Nation application").slice(0, 1800));
     if (status !== "pending") {
@@ -292,9 +294,12 @@ export class ApplicationReview {
         }
       }
       if (notify) {
-        const content = `<@${user}> Your nation application was ${request.status === "approved" ? "approved" : "rejected"}.`;
+        const approved = request.status === "approved";
+        const decision = `<@${user}> Your nation application was ${approved ? "approved" : "rejected"}.`;
+        const content = approved ? `${decision}\n${await this.registration.t(request.guild_id, "profile_prompt")}`.slice(0, 2000) : decision;
         const recent = await thread.messages.fetch({ limit: 25 });
-        const notice = recent.find((message) => message.author.id === this.bot.user.id && message.content === content) ??
+        const notice = recent.find((message) => message.author.id === this.bot.user.id &&
+          (message.content === content || message.content === decision)) ??
           await thread.send({ content, allowedMentions: { parse: [], users: [user], repliedUser: false },
             nonce: "ad-" + request.id, enforceNonce: true });
         this.db.execute("UPDATE registration_requests SET decision_notice_id = ? WHERE id = ?", [BigInt(notice.id), request.id]);

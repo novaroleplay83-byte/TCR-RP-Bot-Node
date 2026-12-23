@@ -201,8 +201,12 @@ test("applications seed and paginate eligible nations, deliver privately, serial
   assert.equal(original.components.length, 0);
   assert.match(original.embeds[0].fields.at(-1).value, /Approved/);
   assert.deepEqual(threads[0].deliveries.at(-1).allowedMentions.users, [String(APPLICANT)]);
+  assert.match(threads[0].deliveries.at(-1).content, /assigned nation is on your profile.*Bio/);
+  const profiles = bot.get_cog("Profiles");
+  assert.equal((await profiles.facts_for(GUILD, APPLICANT, applicant)).find(({ key }) => key === "nation").value, "United States");
   await registration.reset_user(interaction(bot, staff, guild), applicant);
   assert.equal(registration.nationUsage(GUILD, usa).used, 0);
+  assert.ok(!(await profiles.facts_for(GUILD, APPLICANT, applicant)).some(({ key }) => key === "nation"));
   const persistedRevision = bot.get_cog("LiveMap").latest(GUILD).id;
   await bot.close();
 
@@ -461,7 +465,9 @@ test("registration migration and CSV replacement preserve old approval IDs and c
   assert.equal(registration.nationUsage(GUILD, id).used, 1);
   assert.equal((await registration.find_nation(GUILD, "Old Nation")).id, id);
   assert.equal(bot.db.fetchval("SELECT COUNT(*) FROM registration_requests"), 1);
-  assert.equal(bot.db.fetchval("SELECT version FROM schema_migrations WHERE namespace = 'registration'"), 2);
+  assert.equal(bot.db.fetchval("SELECT version FROM schema_migrations WHERE namespace = 'registration'"), registrationMigrations.length);
+  const profile = await bot.get_cog("Profiles").facts_for(GUILD, APPLICANT, actor(APPLICANT, guild));
+  assert.equal(profile.find(({ key }) => key === "nation").value, "Old Nation");
 });
 
 test("live map records public approval and manual changes in revisions and reuses one post", async (t) => {

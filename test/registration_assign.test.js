@@ -62,7 +62,8 @@ test("a player applies, staff pick a ranked nation from the pending queue, and a
   const guild = wrapGuild(raw, components);
   const member = wrapMember(player, components);
   guild.get_member = (id) => id === PLAYER ? member : null;
-  t.mock.method(cog, "_dm", async () => {});
+  const notices = [];
+  t.mock.method(cog, "_dm", async (id, text) => notices.push({ id, text }));
 
   let payload;
   const replies = [];
@@ -130,6 +131,7 @@ test("a player applies, staff pick a ranked nation from the pending queue, and a
   assert.equal(cog.db.fetchval("SELECT status FROM registration_requests WHERE id = ?", [request]), "pending");
   await choose("France");
   assert.ok(readNote().includes(note));
+  cog.db.execute("INSERT INTO profiles_settings (guild_id, auto_fill) VALUES (?, 0)", [GUILD]);
   await click(button("Confirm approval"));
 
   const france = cog.db.fetchone("SELECT * FROM registration_nations WHERE name = 'France'");
@@ -137,6 +139,10 @@ test("a player applies, staff pick a ranked nation from the pending queue, and a
   assert.deepEqual(created, ["France"]);
   assert.deepEqual(added, ["1000"]);
   assert.equal(nickname, "[France] HC | Grindlol");
+  assert.equal(notices[0].id, PLAYER);
+  assert.match(notices[0].text, /accepted into \*\*France\*\*[\s\S]*Profiles.*Bio/);
+  const facts = await bot.get_cog("Profiles").facts_for(GUILD, PLAYER, member);
+  assert.equal(facts.find(({ key }) => key === "nation").value, "France");
   assert.equal(String(cog.db.fetchval("SELECT role_id FROM registration_nations WHERE id = ?", [france.id])), "1000");
   await click(refresh);
   assert.equal(queue().options.length, 25);

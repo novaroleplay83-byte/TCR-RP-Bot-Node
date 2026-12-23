@@ -122,6 +122,7 @@ export class Rules extends commands.GroupCog {
     description: "Rules, mechanics and fight rules",
   };
   static slashCommands = [
+    { name: "characters", description: "View the role play characters for a published RP", method: "characters" },
     { name: "list", description: "Show the rules index", method: "list_" },
     {
       name: "show",
@@ -311,7 +312,7 @@ export class Rules extends commands.GroupCog {
       gid,
     ]);
   }
-  async pages(gid, { include_hidden = false } = {}) {
+  pages(gid, { include_hidden = false } = {}) {
     let sql = "SELECT * FROM rules_pages WHERE guild_id = ?";
     if (!hasValue(include_hidden)) {
       sql += " AND visible = 1";
@@ -507,16 +508,14 @@ export class Rules extends commands.GroupCog {
     return view;
   }
   campaignSections(panel) {
-    const linkedPages = (key) => this.db.fetchall(`
-      SELECT target.* FROM panel_pages source
-      JOIN panel_buttons button ON button.page_id = source.id AND button.visible = 1 AND button.action = 'page'
-      JOIN panel_pages target ON target.panel_id = source.panel_id AND target.key = button.target AND target.visible = 1
-      WHERE source.panel_id = ? AND source.key = ? AND source.visible = 1
-      ORDER BY button.position, button.id
-    `, [panel.id, key]);
+    const linkedPages = (key) => this.bot.panels.store.list_linked_pages(panel.guild_id, panel.id, key, { visible: true });
     const sections = linkedPages(panel.home_page).filter(({ key }) => CAMPAIGN_RULE_SECTIONS.has(key));
     const mechanics = sections.some(({ key }) => key === "mechanics") ? linkedPages("mechanics") : [];
     return [...new Map([...sections, ...mechanics].map((page) => [page.key, page])).values()];
+  }
+
+  async characters(interaction) {
+    await this.bot.get_cog("Session").openCharacters(interaction);
   }
 
   async campaignSources(interaction) {

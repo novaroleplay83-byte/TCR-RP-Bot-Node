@@ -1,7 +1,7 @@
 import { ButtonStyle, escapeMarkdown } from "discord.js";
-import { check_key, import_panel, MAX_BODY, MAX_BUTTONS_PER_PAGE, PanelError } from "../core/panel_engine.js";
+import { check_key, import_panel, MAX_BODY, MAX_BUTTONS_PER_PAGE, PanelError, ROLE_PLAY_CHARACTERS_PAGE } from "../core/panel_engine.js";
 import { NEUTRAL_ADMIN_ROLE_ID, neutralRoleId, NotAuthorized, requireCommandAccess } from "../core/perms.js";
-import { app_commands, channel } from "../runtime/discord.js";
+import { app_commands, channel, ui } from "../runtime/discord.js";
 import { SessionForm, sessionButton, sessionView } from "./session_ui.js";
 
 export const PROCEDURES = {
@@ -12,6 +12,8 @@ export const PROCEDURES = {
 };
 export const COURT_MARTIAL_EVENT = "session_court_martial";
 export const MECHANIC_TITLE_LIMIT = 80;
+export const CHARACTER_NAME_LIMIT = 80;
+export const CHARACTERS_TITLE = "Role Play Characters";
 
 export function mechanicDetails(title, body) {
   title = title.trim();
@@ -20,6 +22,39 @@ export function mechanicDetails(title, body) {
     throw new app_commands.CheckFailure(`Enter a mechanic name of 1 to ${MECHANIC_TITLE_LIMIT} characters and details of 1 to ${MAX_BODY} characters.`);
   }
   return { title, body };
+}
+
+export function characterDetails(name, details) {
+  const title = name.trim();
+  const body = details.trim();
+  if (!title || title.length > CHARACTER_NAME_LIMIT || !body || body.length > MAX_BODY) {
+    throw new app_commands.CheckFailure(`Enter a character name of 1 to ${CHARACTER_NAME_LIMIT} characters and details of 1 to ${MAX_BODY} characters.`);
+  }
+  return { title, body };
+}
+
+export function characterForm(character, submit) {
+  return new SessionForm(character ? "Edit character" : "Add character", [
+    { key: "title", label: "Character name", required: true, short: true, max: CHARACTER_NAME_LIMIT, value: character?.title.slice(0, CHARACTER_NAME_LIMIT) },
+    { key: "body", label: "Character details", required: true, max: MAX_BODY, value: character?.body },
+  ], submit);
+}
+
+export async function chooseCharacter(interaction, characters, open) {
+  if (!characters.length) throw new app_commands.CheckFailure("Add a character before editing.");
+  const select = new ui.Select({
+    placeholder: "Choose a character", min_values: 1, max_values: 1,
+    options: characters.map(({ id, title }) => ({ value: String(id), label: title || "Unnamed character" })),
+  });
+  select.callback = async (click, [id]) => {
+    if (click.guild_id !== interaction.guild_id) return;
+    const character = characters.find((entry) => String(entry.id) === id);
+    if (character) await open(click, character);
+  };
+  const view = sessionView("Edit character", "Select the character you want to edit.", {
+    owner: interaction.user.id, rows: [[select]],
+  });
+  await interaction.response.send_message({ view, ephemeral: true });
 }
 
 const steps = [
@@ -58,6 +93,8 @@ export function sessionPanel(draft) {
     { title: "Mechanic 2", body: draft.mechanic2 },
     ...(draft.mechanics ?? []),
   ].map(({ title, body }, index) => page(`mechanic-${index + 1}`, title, body));
+  const characters = (draft.characters ?? []).map(({ title, body }, index) =>
+    page(`character-${index + 1}`, title, body));
   return {
     key: draft.key,
     title: draft.title,
@@ -71,12 +108,18 @@ export function sessionPanel(draft) {
         actionButton("World maps", "session_maps"), actionButton("Event timeline", "session_timeline"),
         actionButton("RP progress", "clock_progress"),
         actionButton("Diary", "profile_diary"),
+        pageButton(CHARACTERS_TITLE, ROLE_PLAY_CHARACTERS_PAGE),
       ]),
       page("scenario", "RP scenario", draft.scenario),
       page("general", "General rules", draft.general),
       page("fight", "Fight rules", draft.fight),
       page("mechanics", "Specific mechanics", "Choose a mechanic.", mechanics.map(({ title, key }) => pageButton(title, key))),
       ...mechanics,
+      {
+        key: ROLE_PLAY_CHARACTERS_PAGE, title: CHARACTERS_TITLE,
+        buttons: characters.map(({ title, key }) => pageButton(title, key)),
+      },
+      ...characters,
       page("neutral-admins", "Neutral Admins", `<@&${draft.neutralRoleId ?? NEUTRAL_ADMIN_ROLE_ID}> reviews RP requests.`),
       ...(draft.admins?.length ? [{
         ...page("diplomacy-reviewers", "Additional staff invitations", draft.admins.map((id) => `<@${id}>`).join("\n")),
@@ -99,7 +142,7 @@ export function sessionPanel(draft) {
 export async function runSessionSetup(interaction, cog) {
   const owner = interaction.user.id;
   const guildId = interaction.guild_id;
-  const draft = { mechanics: [] };
+  const draft = { mechanics: [], characters: [] };
   const completed = new Set();
   const extraMechanicsLimit = MAX_BUTTONS_PER_PAGE - 2;
   let publishing = false;
@@ -188,6 +231,35 @@ export async function runSessionSetup(interaction, cog) {
     }));
   }
 
+  async function checkCharacterSetup(current) {
+    await check(current);
+    if (publishing || saved) throw new app_commands.CheckFailure("This setup has been saved. Manage characters under Admin → RP Setup.");
+  }
+
+  async function addCharacter(current) {
+    await checkCharacterSetup(current);
+    await current.response.send_modal(characterForm(null, async (submit, { title, body }) => {
+      await checkCharacterSetup(submit);
+      if (draft.characters.length >= MAX_BUTTONS_PER_PAGE) {
+        throw new app_commands.CheckFailure(`You can add up to ${MAX_BUTTONS_PER_PAGE} characters per RP.`);
+      }
+      draft.characters.push(characterDetails(title, body));
+      await show(submit);
+    }));
+  }
+
+  async function editCharacter(current) {
+    await checkCharacterSetup(current);
+    await chooseCharacter(current, draft.characters.map((character, id) => ({ ...character, id })), async (click, { id }) => {
+      await checkCharacterSetup(click);
+      await click.response.send_modal(characterForm(draft.characters[id], async (submit, { title, body }) => {
+        await checkCharacterSetup(submit);
+        draft.characters[id] = characterDetails(title, body);
+        await show(submit);
+      }));
+    });
+  }
+
   async function show(current) {
     const stage = steps.findIndex((_, index) => !completed.has(index));
     const buttons = steps.map(({ title }, index) => sessionButton(title, (click) => openStep(click, index),
@@ -196,15 +268,20 @@ export async function runSessionSetup(interaction, cog) {
     finish.builder.setDisabled(stage >= 0);
     const add = sessionButton("Add mechanic", addMechanic);
     add.builder.setDisabled(draft.mechanics.length >= extraMechanicsLimit);
+    const addCharacterButton = sessionButton("Add character", addCharacter);
+    addCharacterButton.builder.setDisabled(draft.characters.length >= MAX_BUTTONS_PER_PAGE);
+    const editCharacterButton = sessionButton("Edit character", editCharacter);
+    editCharacterButton.builder.setDisabled(!draft.characters.length);
     const body = [
       ...(draft.title ? [`**${escapeMarkdown(draft.title)}** · <#${draft.channelId}>`, ""] : []),
       ...steps.map(({ title }, index) => `${completed.has(index) ? "✓" : "○"} ${title}`),
       ...(draft.mechanics.length ? [`Additional mechanics: ${draft.mechanics.length}`] : []),
+      ...(draft.characters.length ? [`Role Play Characters: ${draft.characters.length}`] : []),
       "",
       stage >= 0 ? `Next up: ${steps[stage].title}.` : "All steps are complete. Publish when you’re ready.",
     ].join("\n");
     await current.response.send_message({
-      view: sessionView("Create new RP", body, { rows: [buttons, [add, finish]], owner }),
+      view: sessionView("Create new RP", body, { rows: [buttons, [add, addCharacterButton, editCharacterButton, finish]], owner }),
       ephemeral: true,
     });
   }
