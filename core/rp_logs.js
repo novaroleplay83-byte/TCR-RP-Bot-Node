@@ -75,8 +75,9 @@ const logEntries = {
     article_rewarded: ({ user_id, actor_id, amount, url }) => `<@${actor_id}> gave <@${user_id}> ${amount} points for ${url}`,
   },
   "bot-logs": {
-    channels_checked: ({ created, failed }) => [
+    channels_checked: ({ created, moved, failed }) => [
       created.length ? `Created missing channels: ${created.map((name) => `#${name}`).join(", ")}` : "",
+      moved.length ? `Moved into the RP categories: ${moved.map((name) => `#${name}`).join(", ")}` : "",
       failed.length ? `Could not set up:\n${failed.join("\n")}` : "",
     ].filter(Boolean).join("\n").slice(0, 1900),
   },

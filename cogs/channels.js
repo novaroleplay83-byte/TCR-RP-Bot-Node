@@ -5,11 +5,17 @@ import { LOG_CHANNELS, staffLogChannel } from "../core/rp_logs.js";
 /**
  * Creates the channels the bot needs when they are missing. Runs at startup, when the bot joins a server and
  * shortly after a text or announcement channel is deleted. A channel that exists (chosen in the settings, or
- * with the same name) is used as it is: nothing about it is renamed, moved or re-permissioned.
+ * with the same name) keeps its name and permissions.
+ *
+ * Log channels go under the "RP Logs" category and the rest under "RP". Only a channel that has no category
+ * is moved, so channels that staff placed elsewhere stay there. A category is created when it is first needed.
  */
 
 export const NAMESPACE = "channels";
 export const MIGRATIONS = [];
+export const MAIN_CATEGORY = "RP";
+export const LOG_CATEGORY = "RP Logs";
+const LOG_NAMES = [...LOG_CHANNELS, "transcripts"];
 const DELETE_DELAY_MS = 5_000;
 const { ViewChannel, ReadMessageHistory, SendMessages } = PermissionFlagsBits;
 
@@ -42,7 +48,8 @@ export class Channels {
   /** Waits a few seconds, so deleting several channels causes one check. */
   onDelete(channel) {
     const { guild, type } = channel;
-    if (!guild || (type !== ChannelType.GuildText && type !== ChannelType.GuildAnnouncement)) return;
+    const watched = [ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildCategory];
+    if (!guild || !watched.includes(type)) return;
     clearTimeout(this.timers.get(guild.id));
     this.timers.set(guild.id, setTimeout(() => {
       this.timers.delete(guild.id);
@@ -108,30 +115,50 @@ export class Channels {
         }),
       })],
       // A single log channel saved in the server settings replaces the separate log channels.
-      ...[...LOG_CHANNELS, "transcripts"].map((name) => [name, () =>
+      ...LOG_NAMES.map((name) => [name, () =>
         staffLogChannel(this.bot, guild, name, { configuredId: logChannelId, files: name === "transcripts" })]),
     ];
+  }
+
+  /** Find the category by name (any capitalisation) or create it. */
+  async category(guild, existing, categories, name) {
+    if (!categories.has(name)) {
+      const found = [...existing.values()].find((channel) =>
+        channel?.type === ChannelType.GuildCategory && channel.name.toLowerCase() === name.toLowerCase());
+      categories.set(name, found ?? await guild.channels.create({
+        name, type: ChannelType.GuildCategory, reason: "RP bot channels",
+      }));
+    }
+    return categories.get(name);
   }
 
   async ensure(guild) {
     if (!guild.available) return;
     const existing = await guild.channels.fetch();
     const created = new Set();
+    const moved = new Set();
     const failed = [];
+    const categories = new Map();
     // One at a time: Discord rate-limits channel creation.
     for (const [name, run] of this.steps(guild, existing)) {
       try {
         const channel = await run(name);
         if (!existing.has(channel.id)) created.add(channel.name);
+        if (!channel.parentId) {
+          const category = await this.category(guild, existing, categories, LOG_NAMES.includes(name) ? LOG_CATEGORY : MAIN_CATEGORY);
+          // lockPermissions: false keeps the channel's own permissions instead of the category's.
+          await channel.setParent(category.id, { lockPermissions: false, reason: "RP bot channels" });
+          if (!created.has(channel.name)) moved.add(channel.name);
+        }
       } catch (error) {
         failed.push(`#${name}: ${error.message}`);
         console.warn("Could not set up #%s in guild %s: %s", name, guild.id, error.message);
       }
     }
-    if (!created.size && !failed.length) return;
-    console.info("Channel setup in guild %s: %s created, %s failed", guild.id, created.size, failed.length);
+    if (!created.size && !moved.size && !failed.length) return;
+    console.info("Channel setup in guild %s: %s created, %s moved, %s failed", guild.id, created.size, moved.size, failed.length);
     await this.bot.events.publish("channels_checked", BigInt(guild.id), {
-      created: [...created], failed, reviewNotified: true,
+      created: [...created], moved: [...moved], failed, reviewNotified: true,
     });
   }
 }

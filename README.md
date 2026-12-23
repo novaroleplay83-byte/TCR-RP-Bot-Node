@@ -95,7 +95,7 @@ At startup, and a few seconds after a channel is deleted, the bot creates whiche
 - **Players:** `#applications`, `#trades`, `#court-martial`, `#articles`, `#live-map`, `#diplomacy-news`
 - **Staff only:** `#diplomacy-review`, `#registration-logs`, `#diplomacy-logs`, `#trade-logs`, `#points-logs`, `#article-logs`, `#rp-logs`, `#bot-logs`, `#transcripts`
 
-An existing channel with the same name, or one you chose in the settings, is left as it is. `#bot-logs` records what was created and what failed. Panels, leaderboards and clock trackers that staff posted are not reposted.
+Log channels and `#transcripts` go under the **RP Logs** category, and the others under **RP**. An existing channel with the same name, or one you chose in the settings, keeps its name and permissions. It is moved into the category only if it has no category. `#bot-logs` records what was created and what failed. Panels, leaderboards and clock trackers that staff posted are not reposted.
 
 The bot's role needs **Manage Channels**, plus **View Channel**, **Send Messages**, **Read Message History**, **Embed Links**, **Attach Files**, **Add Reactions**, **Create Private Threads**, **Send Messages in Threads** and **Manage Threads**.
 
