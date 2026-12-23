@@ -6,6 +6,7 @@ import {
   GatewayIntentBits,
   InteractionContextType,
   MessageFlags,
+  Partials,
   Routes,
 } from "discord.js";
 import { createHash } from "node:crypto";
@@ -58,7 +59,9 @@ const legacyGuildCommands = new Set([
 export class RPBot extends Client {
   constructor(databasePath, devGuildId) {
     super({
-      intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+      intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessageReactions],
+      // Lets article approvals work on messages posted before the last restart.
+      partials: [Partials.Message, Partials.Channel, Partials.Reaction, Partials.User],
       allowedMentions: { parse: [], repliedUser: false },
     });
     this.devGuildId = devGuildId;

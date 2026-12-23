@@ -70,6 +70,7 @@ const logEntries = {
       `<@${actorId}> ${delta > 0 ? "awarded" : "deducted"} ${Math.abs(delta)} Tech Points for <@${userId}> in **${escapeMarkdown(scenario)}** (${balance} available).${reason ? `\nReason: ${escapeMarkdown(reason)}` : ""}`,
   },
   "rp-logs": {
+    article_approved: ({ user_id, approver_id, url }) => `Article by <@${user_id}> approved by <@${approver_id}>: ${url}`,
     progress_changed: ({ user_id }) => `Progress updated for <@${user_id}>.`,
     progress_completed: ({ user_id }) => `Progress track completed by <@${user_id}>.`,
     progress_timeline: ({ user_id }) => `Progress timeline updated for <@${user_id}>.`,

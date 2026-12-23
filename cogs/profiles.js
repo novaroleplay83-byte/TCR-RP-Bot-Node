@@ -468,6 +468,12 @@ export class Profiles extends commands.GroupCog {
     } else if (assignment?.status === "reset") {
       rows = rows.filter(({ key, source }) => key !== "nation" || source !== "auto");
     }
+    const articles = this.bot.get_cog("Articles")?.count(gid, owner_id) ?? 0;
+    if (articles) {
+      rows = rows.filter(({ key }) => key !== "articles");
+      const index = rows.findIndex(({ key }) => key > "articles");
+      rows.splice(index < 0 ? rows.length : index, 0, { key: "articles", value: String(articles), hidden: 0 });
+    }
     return [...iterable(rows)].filter((r) =>
       hasValue(this.fact_visible(r, owner_id, viewer)),
     );

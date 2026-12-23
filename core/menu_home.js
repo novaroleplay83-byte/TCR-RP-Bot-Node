@@ -51,19 +51,20 @@ export async function playerHome(bot, guildId, userId) {
 }
 
 export function adminHome(db, guildId) {
-  const { applications, characters, trades, diplomacy } = db.fetchone(
+  const { applications, characters, trades, diplomacy, articles } = db.fetchone(
     "SELECT " +
       "(SELECT COUNT(*) FROM registration_requests WHERE guild_id = ? AND status = 'pending') AS applications, " +
     "(SELECT COUNT(*) FROM rp_character_applications WHERE guild_id = ? AND status = 'pending') AS characters, " +
       "(SELECT COUNT(*) FROM trades_offers WHERE guild_id = ? AND status IN ('open', 'accepted')) AS trades, " +
-      "(SELECT COUNT(*) FROM war_items WHERE guild_id = ? AND status = 'pending') AS diplomacy",
-    [guildId, guildId, guildId, guildId],
+      "(SELECT COUNT(*) FROM war_items WHERE guild_id = ? AND status = 'pending') AS diplomacy, " +
+      "(SELECT COUNT(*) FROM articles_approved WHERE guild_id = ? AND points IS NULL AND withdrawn = 0) AS articles",
+    [guildId, guildId, guildId, guildId, guildId],
   );
   return {
     title: "Needs Review",
     emoji: "📬",
-    description: applications || characters || trades || diplomacy
-      ? "Review applications, player trades, and diplomacy requests."
+    description: applications || characters || trades || diplomacy || articles
+      ? "Review applications, player trades, diplomacy requests, and articles awaiting points."
       : "You're all caught up. No requests are waiting for review.",
     shortcuts: [
       { category: "session", name: "create_rp", label: "Create new RP" },
@@ -71,6 +72,7 @@ export function adminHome(db, guildId) {
       ...(characters ? [{ category: "session", name: "character_applications", label: `Character applications (${characters})` }] : []),
       { category: "trade", name: "review", label: `Trades (${trades})` },
       { category: "war", name: "review", label: `Diplomacy (${diplomacy})` },
+      { category: "articles", name: "give_points", label: `Articles (${articles})` },
       { category: "profile", name: "participant_diaries", label: "Participant diaries" },
     ],
   };

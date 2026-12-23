@@ -88,6 +88,15 @@ Back up the SQLite database, deploy the updated files with the existing environm
 
 Startup applies registration migration 2 and live-map migration 1. Registration adds roster and Discord-delivery fields and indexes while retaining existing applications and nation IDs. Live Map creates SQLite tables for map settings, territory overrides, nation links, coalitions, diplomacy and snapshots. The upgrade has no new environment variables. Reopen any ephemeral forms left open during restart.
 
+## Reward RP articles
+
+1. Open **`/admin` → Articles → Setup** and pick the Articles channel. Give the bot **View Channel**, **Read Message History** and **Add Reactions** there.
+2. Players write in that channel, or in a thread under it, and tag the Neutral Admins.
+3. A member with the Neutral Admin role reacts ✅ to the article. Reactions from anyone else are ignored. The bot reacts 📩 and the author's profile shows the new **articles** count. Nobody can approve their own article.
+4. Open **`/admin` → Articles → Give points** (also the **Articles** button on the admin home screen), choose the article and enter the points. They appear on the normal points leaderboard. Each article can be paid once.
+
+Removing the Neutral Admin's ✅ takes the article off the profile, unless another Neutral Admin's ✅ is still there. Points already given stay; remove them with **Points → Award** and a negative number if needed. Each approved message counts as one article, so approve only one message of a long multi-part article. Reactions added while the bot is offline are missed; remove the ✅ and add it again.
+
 ## Run the RP clock
 
 1. Open **Admin → RP Clock → Setup**. Pick the RP panel key, the speed multiplier and how many real minutes an in-game day takes at 1×. For example, with 60 minutes at 1×, a day takes 15 minutes at 4×. The default is 24 hours at 1×.

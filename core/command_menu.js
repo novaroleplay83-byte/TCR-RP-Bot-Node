@@ -37,6 +37,7 @@ function buttonRows(buttons) {
   return rows;
 }
 const CATEGORY_DETAILS = {
+  articles: { title: "Articles", emoji: "📰", summary: "Choose the Articles channel and give points for approved articles." },
   clock: { title: "RP Clock", emoji: "⏱️", summary: "Set the game speed, plan phases and post a live RP progress tracker." },
   live_map: { title: "Live Map", emoji: "🌐", summary: "Publish the WW3 map and record verified territory, coalition, and diplomacy changes." },
   panels: { title: "Panels", emoji: "📋", summary: "Create and publish panels. Manage their pages and buttons, or import and export panel layouts." },
@@ -347,7 +348,7 @@ class CommandMenu {
   async openAction(interaction, group, command, initial = new Map()) {
     await requireCommandAccess(interaction, command.permission);
     if (!command.options?.length) {
-      const browsing = { registration: ["pending", "approve"], trade: ["mine", "cancel", "review"], war: ["review"], profile: ["participant_diaries"],
+      const browsing = { articles: ["give_points"], registration: ["pending", "approve"], trade: ["mine", "cancel", "review"], war: ["review"], profile: ["participant_diaries"],
         session: ["configure_character", "character_applications"] };
       if ((this.mode === "player" && command.name !== "cancel") || browsing[group.commandGroup.name]?.includes(command.name) || command.name === "create_rp") {
         const guild = this.bot.guilds.cache.get(String(interaction.guild_id));
