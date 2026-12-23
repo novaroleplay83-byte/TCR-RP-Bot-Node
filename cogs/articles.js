@@ -16,7 +16,8 @@ import { sessionButton, sessionView } from "../ui/session_ui.js";
  * Nobody can approve their own article. Message text is never read or stored.
  *
  * EVENTS PUBLISHED
- *   article_approved(user_id, approver_id, url)
+ *   article_approved / article_withdrawn(user_id, approver_id, url)
+ *   article_rewarded(user_id, actor_id, amount, url)
  *
  * TABLES (namespace "articles")
  *   articles_settings (per guild: channel_id)
@@ -206,6 +207,9 @@ export class Articles extends commands.GroupCog {
       }
     }
     this.db.execute("UPDATE articles_approved SET withdrawn = 1 WHERE id = ?", [row.id]);
+    await this.bot.events.publish("article_withdrawn", gid, {
+      user_id: row.user_id, approver_id: BigInt(user.id), url: link(row), reviewNotified: true,
+    });
     await message.reactions.cache.get(MARKER)?.users.remove(this.bot.user.id);
   }
 
@@ -312,6 +316,9 @@ export class Articles extends commands.GroupCog {
       );
       throw error;
     }
+    await this.bot.events.publish("article_rewarded", gid, {
+      user_id: row.user_id, actor_id: interaction.user.id, amount, url: link(row), reviewNotified: true,
+    });
     await reply(interaction, `Gave <@${row.user_id}> ${amount} points for article #${row.id} (now ${total}).`);
   }
 }

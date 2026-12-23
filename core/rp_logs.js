@@ -69,8 +69,18 @@ const logEntries = {
     tech_points_changed: ({ userId, actorId, scenario, delta, balance, reason }) =>
       `<@${actorId}> ${delta > 0 ? "awarded" : "deducted"} ${Math.abs(delta)} Tech Points for <@${userId}> in **${escapeMarkdown(scenario)}** (${balance} available).${reason ? `\nReason: ${escapeMarkdown(reason)}` : ""}`,
   },
-  "rp-logs": {
+  "article-logs": {
     article_approved: ({ user_id, approver_id, url }) => `Article by <@${user_id}> approved by <@${approver_id}>: ${url}`,
+    article_withdrawn: ({ user_id, approver_id, url }) => `<@${approver_id}> removed the approval of <@${user_id}>'s article: ${url}`,
+    article_rewarded: ({ user_id, actor_id, amount, url }) => `<@${actor_id}> gave <@${user_id}> ${amount} points for ${url}`,
+  },
+  "bot-logs": {
+    channels_checked: ({ created, failed }) => [
+      created.length ? `Created missing channels: ${created.map((name) => `#${name}`).join(", ")}` : "",
+      failed.length ? `Could not set up:\n${failed.join("\n")}` : "",
+    ].filter(Boolean).join("\n").slice(0, 1900),
+  },
+  "rp-logs": {
     progress_changed: ({ user_id }) => `Progress updated for <@${user_id}>.`,
     progress_completed: ({ user_id }) => `Progress track completed by <@${user_id}>.`,
     progress_timeline: ({ user_id }) => `Progress timeline updated for <@${user_id}>.`,
@@ -80,6 +90,8 @@ const logEntries = {
     tcr_level_changed: ({ user_id, level }) => `<@${user_id}> reached level ${level}.`,
   },
 };
+
+export const LOG_CHANNELS = Object.keys(logEntries);
 
 export class RPLogs {
   constructor(bot) {

@@ -88,6 +88,17 @@ Back up the SQLite database, deploy the updated files with the existing environm
 
 Startup applies registration migration 2 and live-map migration 1. Registration adds roster and Discord-delivery fields and indexes while retaining existing applications and nation IDs. Live Map creates SQLite tables for map settings, territory overrides, nation links, coalitions, diplomacy and snapshots. The upgrade has no new environment variables. Reopen any ephemeral forms left open during restart.
 
+## Automatic channels
+
+At startup, and a few seconds after a channel is deleted, the bot creates whichever of these are missing:
+
+- **Players:** `#applications`, `#trades`, `#court-martial`, `#articles`, `#live-map`, `#diplomacy-news`
+- **Staff only:** `#diplomacy-review`, `#registration-logs`, `#diplomacy-logs`, `#trade-logs`, `#points-logs`, `#article-logs`, `#rp-logs`, `#bot-logs`, `#transcripts`
+
+An existing channel with the same name, or one you chose in the settings, is left as it is. `#bot-logs` records what was created and what failed. Panels, leaderboards and clock trackers that staff posted are not reposted.
+
+The bot's role needs **Manage Channels**, plus **View Channel**, **Send Messages**, **Read Message History**, **Embed Links**, **Attach Files**, **Add Reactions**, **Create Private Threads**, **Send Messages in Threads** and **Manage Threads**.
+
 ## Reward RP articles
 
 1. Open **`/admin` → Articles → Setup** and pick the Articles channel. Give the bot **View Channel**, **Read Message History** and **Add Reactions** there.

@@ -767,7 +767,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   assert.equal(reply.components[0].type, ComponentType.Container);
   assert.match(menuTitle(), /Needs Review/);
   assert.match(menuTitle(), /all caught up/);
-  assert.deepEqual(actionRows().flat().map(({ label }) => label), ["Create new RP", "Applications (0)", "Trades (0)", "Diplomacy (0)", "Participant diaries"]);
+  assert.deepEqual(actionRows().flat().map(({ label }) => label), ["Create new RP", "Applications (0)", "Trades (0)", "Diplomacy (0)", "Articles (0)", "Participant diaries"]);
   assert.equal(headerPart(ComponentType.MediaGallery).items[0].media.url, "attachment://menu-banner.jpg");
   assert.equal(reply.files[0].name, "menu-banner.jpg");
   assert.equal(categoryButton("home").style, ButtonStyle.Primary);
@@ -845,7 +845,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
       assert.ok(modal.components.every(({ type }) => type === ComponentType.Label));
     }
   }
-  assert.equal(actionCount, 115);
+  assert.equal(actionCount, 117);
 
   await navigate("registration");
   await click(actionRows().flat().find(({ label }) => label === "Approve"));
@@ -909,7 +909,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   assert.match(menuTitle(), /Points\*\* · 42/);
   assert.match(menuTitle(), /Open trades\*\* · 1/);
   assert.equal(actionRows()[0][0].label, "Registration status");
-  const playerGroups = groups.filter(({ name }) => !["server", "panels", "session", "clock", "tech_points"].includes(name));
+  const playerGroups = groups.filter(({ name }) => !["articles", "server", "panels", "session", "clock", "tech_points"].includes(name));
   assert.deepEqual(
     categoryKeys(),
     ["home", ...playerGroups.map(({ name }) => name)],

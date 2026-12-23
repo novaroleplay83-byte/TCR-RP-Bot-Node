@@ -415,14 +415,10 @@ export class LiveMap extends commands.GroupCog {
     return publication;
   }
 
-  async publishMap(guildId, force) {
-    const guild = this.bot.guilds.cache.get(String(guildId));
-    if (!guild?.available) return null;
-    const cfg = this.settings(guildId);
-    const snapshot = this.latest(guildId);
-    if (!snapshot || (!force && cfg.published_snapshot_id === snapshot.id)) return cfg.channel_id;
-    const stored = await fetchChannel(guild, cfg.channel_id, ChannelType.GuildText);
-    const channel = stored?.name === "live-map" ? stored : await namedTextChannel(guild, "live-map", {
+  async mapChannel(guild) {
+    const cfg = this.settings(BigInt(guild.id));
+    const stored = await fetchChannel(guild, cfg?.channel_id, ChannelType.GuildText);
+    return stored?.name === "live-map" ? stored : await namedTextChannel(guild, "live-map", {
       topic: "Current Conflict of Nations WW3 roleplay world map",
       reason: "Live RP map",
       permissionOverwrites: [
@@ -431,6 +427,15 @@ export class LiveMap extends commands.GroupCog {
           PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.AttachFiles] },
       ],
     });
+  }
+
+  async publishMap(guildId, force) {
+    const guild = this.bot.guilds.cache.get(String(guildId));
+    if (!guild?.available) return null;
+    const cfg = this.settings(guildId);
+    const snapshot = this.latest(guildId);
+    if (!snapshot || (!force && cfg.published_snapshot_id === snapshot.id)) return cfg.channel_id;
+    const channel = await this.mapChannel(guild);
     let message;
     if (cfg.message_id && String(cfg.channel_id) === channel.id) {
       try {
