@@ -214,18 +214,20 @@ export class TradeThreads {
   }
 
   async closeThread(thread, offer) {
-    if (thread.archived && thread.locked) return;
-    if (thread.archived) await thread.setArchived(false);
-    const messageId = offer.message_id ?? (await this.findOfferMessage(thread, offer.id))?.id;
-    if (messageId) {
-      try {
-        await thread.messages.edit(String(messageId), this.bot.components.payload({ view: await this.trades._offer_view(offer) }));
-        if (!offer.message_id) this.db.execute("UPDATE trades_offers SET message_id = ? WHERE id = ?", [BigInt(messageId), offer.id]);
-      } catch (error) {
-        if (error.code !== 10008) throw error;
+    if (!thread.archived || !thread.locked) {
+      if (thread.archived) await thread.setArchived(false);
+      const messageId = offer.message_id ?? (await this.findOfferMessage(thread, offer.id))?.id;
+      if (messageId) {
+        try {
+          await thread.messages.edit(String(messageId), this.bot.components.payload({ view: await this.trades._offer_view(offer) }));
+          if (!offer.message_id) this.db.execute("UPDATE trades_offers SET message_id = ? WHERE id = ?", [BigInt(messageId), offer.id]);
+        } catch (error) {
+          if (error.code !== 10008) throw error;
+        }
       }
+      thread = await thread.edit({ archived: true, locked: true, reason: "Trade closed" });
     }
-    await thread.edit({ archived: true, locked: true, reason: "Trade closed" });
+    await this.bot.get_cog("Tickets").archiveWorkflow(thread, offer.decided_by);
   }
 
   checkReviewer(guild, id, candidate) {

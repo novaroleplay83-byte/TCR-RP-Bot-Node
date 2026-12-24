@@ -1,6 +1,6 @@
 import { ChannelType, Events, OverwriteType, PermissionFlagsBits } from "discord.js";
 import { KeyedQueue, namedTextChannel } from "../core/discord_channels.js";
-import { LOG_CHANNELS, staffLogChannel } from "../core/rp_logs.js";
+import { LOG_CHANNELS, staffLogChannel, transcriptChannel } from "../core/rp_logs.js";
 
 /**
  * Creates the channels the bot needs when they are missing. Runs at startup, when the bot joins a server and
@@ -82,7 +82,7 @@ export class Channels {
     const cog = (name) => this.bot.get_cog(name);
     const gid = BigInt(guild.id);
     const logChannelId = this.db.fetchval("SELECT log_channel_id FROM guild_settings WHERE guild_id = ?", [gid]);
-    const staffOnly = (name) => staffLogChannel(this.bot, guild, name, { files: name === "transcripts" });
+    const staffOnly = (name) => staffLogChannel(this.bot, guild, name);
     return [
       ["applications", () => cog("Registration").reviews.parent(guild, gid)],
       ["trades", () => cog("Trades").threads.parent(guild, gid)],
@@ -115,8 +115,8 @@ export class Channels {
         }),
       })],
       // A single log channel saved in the server settings replaces the separate log channels.
-      ...LOG_NAMES.map((name) => [name, () =>
-        staffLogChannel(this.bot, guild, name, { configuredId: logChannelId, files: name === "transcripts" })]),
+      ...LOG_CHANNELS.map((name) => [name, () => staffLogChannel(this.bot, guild, name, { configuredId: logChannelId })]),
+      ["transcripts", () => transcriptChannel(this.bot, guild)],
     ];
   }
 

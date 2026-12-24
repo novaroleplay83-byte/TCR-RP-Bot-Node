@@ -36,6 +36,10 @@ export async function staffLogChannel(bot, guild, name, { configuredId, files = 
   return channel;
 }
 
+export function transcriptChannel(bot, guild) {
+  return staffLogChannel(bot, guild, "transcripts", { files: true });
+}
+
 const application = ({ request_id, user_id, reviewer_id }) =>
   `Application #${request_id} for <@${user_id}>${reviewer_id ? ` by <@${reviewer_id}>` : ""}`;
 const trade = ({ offer_id, proposer_id, recipient_id }) => `Trade #${offer_id} between <@${proposer_id}> and <@${recipient_id}>`;
@@ -85,7 +89,8 @@ const logEntries = {
     progress_changed: ({ user_id }) => `Progress updated for <@${user_id}>.`,
     progress_completed: ({ user_id }) => `Progress track completed by <@${user_id}>.`,
     progress_timeline: ({ user_id }) => `Progress timeline updated for <@${user_id}>.`,
-    profile_updated: ({ user_id }) => `Profile updated for <@${user_id}>.`,
+    profile_updated: ({ user_id, actor_id }) => actor_id
+      ? `<@${actor_id}> edited the profile bio for <@${user_id}>.` : `Profile updated for <@${user_id}>.`,
     rules_updated: () => "RP rules updated.",
     recap_event_closed: ({ event_id }) => `Recap event #${event_id} closed.`,
     tcr_level_changed: ({ user_id, level }) => `<@${user_id}> reached level ${level}.`,

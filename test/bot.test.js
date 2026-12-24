@@ -573,7 +573,7 @@ test("the Neutral Admin role grants full bot admin access without Discord admin 
     },
   });
   const replies = [];
-  const click = (category, action, member, customId = `tcr:admin:${GUILD_ID}:${PLAYER}:${category}:${action}`) => bot.handleInteraction({
+  const interact = (member, customId, fields) => bot.handleInteraction({
     guild: rawGuild,
     guildId: rawGuild.id,
     user,
@@ -581,12 +581,15 @@ test("the Neutral Admin role grants full bot admin access without Discord admin 
     customId,
     isChatInputCommand: () => false,
     isAutocomplete: () => false,
-    isModalSubmit: () => false,
-    isMessageComponent: () => true,
+    isModalSubmit: () => Boolean(fields),
+    isMessageComponent: () => !fields,
     isStringSelectMenu: () => false,
+    fields,
     reply: (payload) => replies.push(payload),
     showModal: (payload) => replies.push(payload),
   });
+  const click = (category, action, member, customId = `tcr:admin:${GUILD_ID}:${PLAYER}:${category}:${action}`) =>
+    interact(member, customId);
 
   await click("panels", "page_edit");
   assert.match(replies.at(-1).content, /admins and Neutral Admins only/);
@@ -602,7 +605,51 @@ test("the Neutral Admin role grants full bot admin access without Discord admin 
   await click("server", "neutral_role", neutral);
   assert.equal(replies.at(-1).title, "Neutral role");
 
+  const playerId = PLAYER + 1n;
+  const target = Object.create(GuildMember.prototype, {
+    id: { value: String(playerId) },
+    user: { value: { id: String(playerId), username: "Target" } },
+    displayName: { value: "Target" },
+    guild: { value: rawGuild },
+  });
+  bot.db.execute("INSERT INTO profiles_members (guild_id, user_id, bio, is_public) VALUES (?, ?, 'Original bio', 0)", [GUILD_ID, playerId]);
+  const profile = () => bot.get_cog("Profiles").member_row(GUILD_ID, playerId);
+  const events = [];
+  bot.events.subscribe("profile_updated", ({ data }) => events.push(data));
+  const openEditor = async () => {
+    await click("profile", "edit_player_profile", neutral);
+    assert.equal(replies.at(-1).components[0].component.type, ComponentType.UserSelect);
+    await interact(neutral, replies.at(-1).custom_id, {
+      getSelectedUsers: () => ({ first: () => target.user }),
+      getSelectedMembers: () => ({ get: () => target }),
+    });
+    const confirm = replies.at(-1).components.find(({ type }) => type === ComponentType.ActionRow).components[0];
+    await interact(neutral, confirm.custom_id);
+    const modal = replies.at(-1);
+    assert.equal(modal.title, "Edit bio for Target");
+    return modal;
+  };
+  let modal = await openEditor();
+  assert.equal(modal.components[0].components[0].value, "Original bio");
+  await interact(neutral, modal.custom_id, { getTextInputValue: () => "New bio" });
+  assert.equal((await profile()).bio, "New bio");
+  assert.equal((await profile()).is_public, 0);
+  assert.deepEqual(events, [{ user_id: playerId, key: "bio", actor_id: PLAYER, reviewNotified: true }]);
+
+  modal = await openEditor();
+  bot.db.execute("UPDATE profiles_members SET bio = 'Newer bio' WHERE guild_id = ? AND user_id = ?", [GUILD_ID, playerId]);
+  await interact(neutral, modal.custom_id, { getTextInputValue: () => "Stale bio" });
+  assert.match(readText(replies.at(-1).components), /changed after you opened the form/);
+  assert.equal((await profile()).bio, "Newer bio");
+  modal = await openEditor();
+  await interact(neutral, modal.custom_id, { getTextInputValue: () => "" });
+  assert.equal((await profile()).bio, "");
+
+  modal = await openEditor();
   neutral.roles.cache.clear();
+  await interact(neutral, modal.custom_id, { getTextInputValue: () => "Unauthorized bio" });
+  assert.match(replies.at(-1).content, /admins and Neutral Admins only/);
+  assert.equal((await profile()).bio, "");
   await click("server", "neutral_role", neutral);
   assert.match(replies.at(-1).content, /admins and Neutral Admins only/);
 });
@@ -845,7 +892,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
       assert.ok(modal.components.every(({ type }) => type === ComponentType.Label));
     }
   }
-  assert.equal(actionCount, 117);
+  assert.equal(actionCount, 119);
 
   await navigate("registration");
   await click(actionRows().flat().find(({ label }) => label === "Approve"));
@@ -909,7 +956,7 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
   assert.match(menuTitle(), /Points\*\* · 42/);
   assert.match(menuTitle(), /Open trades\*\* · 1/);
   assert.equal(actionRows()[0][0].label, "Registration status");
-  const playerGroups = groups.filter(({ name }) => !["articles", "server", "panels", "session", "clock", "tech_points"].includes(name));
+  const playerGroups = groups.filter(({ name }) => !["articles", "server", "panels", "session", "clock", "tech_points", "tickets"].includes(name));
   assert.deepEqual(
     categoryKeys(),
     ["home", ...playerGroups.map(({ name }) => name)],
@@ -1901,6 +1948,7 @@ test("existing RP panels open private court-martial tickets in a dedicated chann
   assert.deepEqual(sent[0].allowedMentions, { parse: [], roles: [roleId], users: [String(PLAYER), judge, secondJudge, otherPlayer], repliedUser: false });
   assert.match(sent[0].content, new RegExp(`<@&${roleId}>`));
   assert.match(readText(sent[1].components), /Private case details/);
+  assert.equal(sent[1].components.at(-1).components[0].custom_id, "tcr:ticket:close");
   assert.deepEqual(sent[1].allowedMentions.parse, []);
   assert.match(replies.at(-1)[0], new RegExp(`<#${threadId}>`));
   assert.equal(db.fetchval("SELECT COUNT(*) FROM war_items"), 0);
@@ -1913,4 +1961,83 @@ test("existing RP panels open private court-martial tickets in a dedicated chann
   assert.deepEqual(createdChannels, ["court-martial", "transcripts"]);
   assert.equal(textChannels.get(transcriptId).name, "transcripts");
   assert.ok(textChannels.get(transcriptId).permissionOverwrites.cache.get(rawGuild.id).deny.has(PermissionFlagsBits.ViewChannel));
+});
+
+test("Neutral Admins can close a ticket by link and retry its transcript without reopening it", async (t) => {
+  const bot = await withBot(t);
+  const tickets = bot.get_cog("Tickets");
+  const threadId = "333333333333333338";
+  const transcriptId = "333333333333333339";
+  const postId = "333333333333333340";
+  const closer = "333333333333333341";
+  const roleId = String(NEUTRAL_ROLE);
+  const permissions = new PermissionsBitField([
+    PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.SendMessages,
+    PermissionFlagsBits.AttachFiles, PermissionFlagsBits.ManageThreads,
+  ]);
+  await set_neutral_role_id(bot.db, GUILD_ID, NEUTRAL_ROLE);
+  bot.user = { id: "333333333333333342" };
+  t.mock.method(tickets, "hasMessageContent", () => true);
+  const admin = mockInteraction(member(BigInt(closer), [{ id: roleId }]));
+  const moderator = mockInteraction(member(PLAYER, [], true));
+  const posts = [];
+  const destination = {
+    id: transcriptId, name: "transcripts", type: ChannelType.GuildText,
+    permissionOverwrites: { cache: new Collection() },
+    permissionsFor: () => permissions,
+    send: async (payload) => {
+      if (!posts.length) {
+        posts.push(null);
+        throw new Error("Upload temporarily failed");
+      }
+      posts.push(payload);
+      return { id: postId };
+    },
+  };
+  const rawGuild = {
+    id: String(GUILD_ID),
+    roles: { cache: new Collection([[roleId, {}]]) },
+    members: { fetch: async (id) => ({ id }) },
+    channels: { fetch: async (id) => id ? thread : new Collection([[transcriptId, destination]]) },
+  };
+  bot.guilds.cache.set(rawGuild.id, rawGuild);
+  const messages = Array.from({ length: 101 }, (_, index) => ({
+    id: String(PLAYER + BigInt(index)), createdTimestamp: Date.UTC(2025, 0, 1) + index,
+    author: { tag: "Test Player", id: String(PLAYER) }, content: `Message ${index}`,
+    components: index === 0 ? [{ type: ComponentType.TextDisplay, content: "Request details" }] : [],
+    embeds: [], stickers: [], attachments: index === 0 ? [{ name: "notes.txt", url: "https://example.org/notes.txt" }] : [],
+  })).reverse();
+  const thread = {
+    id: threadId, name: "Help request", type: ChannelType.PublicThread, guildId: rawGuild.id, guild: rawGuild,
+    permissionsFor: () => permissions, archived: false, locked: false,
+    async edit({ archived, locked }) {
+      assert.equal(this.archived, false);
+      Object.assign(this, { archived, locked, archiveTimestamp: Date.UTC(2025, 0, 2) });
+      return this;
+    },
+    messages: { fetch: async ({ before, limit, cache }) => {
+      assert.ok(thread.archived && thread.locked);
+      assert.equal(cache, false);
+      const batch = messages.filter(({ id }) => !before || BigInt(id) < BigInt(before)).slice(0, limit);
+      return new Collection(batch.map((message) => [message.id, message]));
+    } },
+  };
+  const link = `https://discord.com/channels/${rawGuild.id}/${threadId}`;
+  await assert.rejects(tickets.close(moderator.interaction, link), /Only Neutral Admins/);
+  await assert.rejects(tickets.close(admin.interaction, link), /Could not close the ticket/);
+  assert.equal(thread.archived, false);
+  destination.permissionOverwrites.cache.set(rawGuild.id, {
+    id: rawGuild.id, deny: new PermissionsBitField(PermissionFlagsBits.ViewChannel), allow: new PermissionsBitField(),
+  });
+  await assert.rejects(tickets.close(admin.interaction, link), /Transcript delivery failed/);
+  assert.ok(thread.archived && thread.locked);
+  await Promise.all([tickets.close(admin.interaction, link), tickets.close(admin.interaction, threadId)]);
+  assert.equal(posts.length, 2);
+  const transcript = posts[1].files[0].attachment.toString();
+  assert.match(transcript, /Request details\nAttachment: notes.txt/);
+  assert.equal(transcript.match(/^Message \d+$/gm).length, 101);
+  assert.ok(transcript.indexOf("Message 0\n") < transcript.indexOf("Message 100\n"));
+  assert.match(transcript, new RegExp(`Closed by: ${closer}`));
+  assert.deepEqual(posts[1].allowedMentions.parse, []);
+  assert.match(admin.replies.at(-1)[0], new RegExp(`${transcriptId}/${postId}`));
 });

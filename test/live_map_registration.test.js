@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { ChannelType, Collection, ComponentType, PermissionFlagsBits, PermissionsBitField } from "discord.js";
+import { ApplicationFlagsBitField, ChannelType, Collection, ComponentType, PermissionFlagsBits, PermissionsBitField } from "discord.js";
 import { RPBot } from "../bot.js";
 import { is_staff, NEUTRAL_ADMIN_ROLE_ID, neutralReviewMention, set_neutral_role_id } from "../core/perms.js";
 import { Database } from "../core/db.js";
@@ -41,6 +41,7 @@ function interaction(bot, user, guild) {
 
 function mockDiscord(t, bot, channels = new Collection()) {
   bot.user = { id: BOT };
+  bot.application = { flags: new ApplicationFlagsBitField(ApplicationFlagsBitField.Flags.GatewayMessageContentLimited) };
   const created = [];
   const staffRole = { id: NEUTRAL_ADMIN_ROLE_ID, name: "RP Neutral Admin", mentionable: true };
   const rawGuild = {
@@ -69,7 +70,7 @@ function mockDiscord(t, bot, channels = new Collection()) {
     const deliveries = [];
     const invited = new Set();
     const channel = {
-      id, name, type, parentId, invitable, ownerId: BOT, guildId: String(GUILD),
+      id, name, type, parentId, invitable, ownerId: BOT, guildId: String(GUILD), guild: rawGuild,
       permissionOverwrites: { cache: new Collection(permissionOverwrites?.map(({ id, type, allow, deny }) => [id, {
         id, type, allow: new PermissionsBitField(allow), deny: new PermissionsBitField(deny),
       }])) },
@@ -89,16 +90,23 @@ function mockDiscord(t, bot, channels = new Collection()) {
       },
       send: async (payload) => {
         deliveries.push(payload);
-        const message = { id: String(++next), author: { id: BOT } };
+        const message = { id: String(++next), author: { id: BOT }, createdTimestamp: Date.now(), attachments: [], stickers: [] };
         message.edit = async (payload) => {
-          Object.assign(message, payload, { embeds: (payload.embeds ?? []).map((embed) => embed.toJSON()), content: payload.content ?? "" });
+          Object.assign(message, payload, {
+            embeds: (payload.embeds ?? []).map((embed) => embed.toJSON()),
+            components: payload.components ?? [], content: payload.content ?? "",
+          });
           return message;
         };
         await message.edit(payload);
         stored.set(message.id, message);
         return message;
       },
-      edit: async (changes) => { Object.assign(channel, changes); return channel; },
+      edit: async (changes) => {
+        if (changes.archived !== channel.archived) channel.archiveTimestamp = Date.now();
+        Object.assign(channel, changes);
+        return channel;
+      },
       setArchived: async (value) => { channel.archived = value; },
       threads: {
         fetchActive: async () => ({ threads: channels.filter((child) => child.parentId === id && !child.archived) }),
@@ -202,6 +210,8 @@ test("applications seed and paginate eligible nations, deliver privately, serial
   assert.match(original.embeds[0].fields.at(-1).value, /Approved/);
   assert.deepEqual(threads[0].deliveries.at(-1).allowedMentions.users, [String(APPLICANT)]);
   assert.match(threads[0].deliveries.at(-1).content, /assigned nation is on your profile.*Bio/);
+  const transcripts = discord.created.find(({ name }) => name === "transcripts");
+  assert.match(transcripts.deliveries[0].files[0].attachment.toString(), /I will play the US/);
   const profiles = bot.get_cog("Profiles");
   assert.equal((await profiles.facts_for(GUILD, APPLICANT, applicant)).find(({ key }) => key === "nation").value, "United States");
   await registration.reset_user(interaction(bot, staff, guild), applicant);
@@ -226,6 +236,7 @@ test("applications seed and paginate eligible nations, deliver privately, serial
   assert.equal(reopened.db.fetchval("SELECT status FROM registration_requests WHERE id = 2"), "denied");
   assert.equal(reopened.db.fetchval("SELECT COUNT(*) FROM registration_nations WHERE guild_id = ?", [GUILD]), 64);
   assert.equal(threads[1].archived && threads[1].locked, true);
+  assert.equal(transcripts.deliveries.length, 2);
   assert.equal(reopened.get_cog("LiveMap").latest(GUILD).id, persistedRevision);
   await reopened.get_cog("LiveMap").publishCommand(interaction(reopened, freshClick.user, freshGuild));
   const former = restored.rawGuild.members.cache.get(String(REVIEWER));
@@ -346,6 +357,9 @@ test("every trade offer alerts Neutral Admins, and the recipient can complete it
   const review = (await threads[1].messages.fetch()).first();
   assert.ok(!review.components[0].components.some(({ type }) => type === ComponentType.ActionRow));
   assert.equal(parent.deliveries.length, 2);
+  const transcripts = created.find(({ name }) => name === "transcripts");
+  assert.equal(transcripts.deliveries.length, 2);
+  assert.match(transcripts.deliveries[1].files[0].attachment.toString(), /Large private note/);
 
   const formerReviewer = rawGuild.members.cache.get(String(REVIEWER));
   formerReviewer.roles.cache.delete(NEUTRAL_ADMIN_ROLE_ID);

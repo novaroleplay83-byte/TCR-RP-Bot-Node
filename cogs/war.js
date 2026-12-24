@@ -433,7 +433,7 @@ export class War extends commands.GroupCog {
 
   async procedureThread(guildId, channelId) {
     const thread = await this.bot.channels.fetch(String(channelId));
-    if (thread?.type !== ChannelType.PrivateThread || thread.guildId !== String(guildId)) return null;
+    if (thread?.type !== ChannelType.PrivateThread || thread.guildId !== String(guildId) || thread.locked) return null;
     if (thread.archived) await thread.setArchived(false);
     return thread;
   }

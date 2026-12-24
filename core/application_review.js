@@ -269,10 +269,12 @@ export class ApplicationReview {
 
   async close(guild, request) {
     const thread = await fetchChannel(guild, request.review_channel_id, ChannelType.PrivateThread);
-    if (thread && request.application_channel_id) await this.closeThread(thread, request);
-    if (!request.alert_message_id) return;
-    const parent = await fetchChannel(guild, request.application_channel_id, ChannelType.GuildText);
-    await closeReviewAlert(parent, request.alert_message_id, `Nation application #${request.id} has been closed.`);
+    const closed = thread && request.application_channel_id ? await this.closeThread(thread, request) : null;
+    if (request.alert_message_id) {
+      const parent = await fetchChannel(guild, request.application_channel_id, ChannelType.GuildText);
+      await closeReviewAlert(parent, request.alert_message_id, `Nation application #${request.id} has been closed.`);
+    }
+    if (closed) await this.bot.get_cog("Tickets").archiveWorkflow(closed, request.reviewer_id ?? request.user_id);
   }
 
   async closeThread(thread, request) {
@@ -304,7 +306,8 @@ export class ApplicationReview {
             nonce: "ad-" + request.id, enforceNonce: true });
         this.db.execute("UPDATE registration_requests SET decision_notice_id = ? WHERE id = ?", [BigInt(notice.id), request.id]);
       }
-      await thread.edit({ archived: true, locked: true, reason: "Nation application completed" });
+      thread = await thread.edit({ archived: true, locked: true, reason: "Nation application completed" });
     }
+    return thread;
   }
 }

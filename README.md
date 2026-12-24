@@ -67,6 +67,16 @@ RP activity creates staff log channels as needed. The bot uses **#registration-l
 
 Staff can open **Participant diaries** from `/admin` to browse public and private diaries by participant. **RP → Profiles → Facts** explains the optional profile fields the bot can fill from RP activity, including nation, points, wins, and milestones. Admins can also add custom facts.
 
+Neutral Admins can use **`/admin` → Profiles → Edit player profile** to select a player and edit their current bio. Leave the bio blank to clear it. The staff activity log records who made the edit. Use **Set fact** and **Remove fact** in the same menu to manage custom profile fields.
+
+## Close tickets and save transcripts
+
+Neutral Admins can open **`/admin` → Tickets → Close ticket** for any ticket handled in a Discord thread. Leave the thread field blank to close the current thread, or paste a thread link or ID to close it from another channel. New court-martial tickets also have a **Close ticket** button. The bot locks and archives the thread, then posts a dated text transcript to the staff-only **#transcripts** channel.
+
+Finish pending diplomacy reviews through **`/admin` → Diplomacy** before closing the discussion. Registration and trade threads save transcripts automatically when their existing workflows close them. If a transcript upload fails, use **Close ticket** with the thread ID to retry a closed ticket.
+
+Enable **Message Content Intent** under **Bot → Privileged Gateway Intents** in the Discord Developer Portal, then restart the bot. It needs **View Channel**, **Read Message History**, and **Manage Threads** in the ticket, and **View Channel**, **Read Message History**, **Send Messages**, and **Attach Files** in **#transcripts**. Transcripts include filenames and links for attachments. Discord may expire those links.
+
 ## Review nation applications
 
 - Players open **RP → Registration → Apply**, rank the available nations and can leave an application note. The first application form in a guild with an empty roster and no application history loads 64 WW3 nations with one slot each. Existing rosters continue to use their configured capacities. For a nation with shared team slots, the earliest active approval is its primary owner and later approvals are teammates.

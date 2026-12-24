@@ -27,7 +27,7 @@ import {
   now as unixTime,
   slice,
 } from "../runtime/values.js";
-import { commands, ui } from "../runtime/discord.js";
+import { app_commands, commands, ui } from "../runtime/discord.js";
 import { is_admin, is_staff, requireCommandAccess } from "../core/perms.js";
 
 /**
@@ -48,7 +48,8 @@ import { is_admin, is_staff, requireCommandAccess } from "../core/perms.js";
  *             diary_add              - new diary entry (form; "yes" to hide)
  *             diary [member]         - list diary entries you may see
  *             facts [member]         - list facts you may see
- *   Admin   : fact_set <member> <key> <value> [hidden]   - set a fact by hand
+ *   Admin   : edit_player_profile <member> - edit a player's bio
+ *             fact_set <member> <key> <value> [hidden]   - set a fact by hand
  *             fact_remove <member> <key>
  *             setup [auto_fill on/off]  ; text <key>, texts
  *
@@ -99,6 +100,8 @@ export const DEFAULT_TEXTS = {
   diary_empty: "No diary entries yet.",
   hidden_tag: "(hidden)",
   saved: "Saved.",
+  player_bio_saved: "Profile bio saved for {user}.",
+  bio_changed: "This bio changed after you opened the form. Open Edit player profile again to load the latest version.",
   visibility_set: "Your profile is now {state}.",
   state_public: "public",
   state_hidden: "hidden",
@@ -161,6 +164,10 @@ export class Profiles extends commands.GroupCog {
       options: [{ name: "member", type: "User", required: false }],
     },
     { name: "participant_diaries", description: "Browse public and private diaries by participant", method: "participantDiaries", permission: "staff" },
+    {
+      name: "edit_player_profile", description: "Edit or clear a player's profile bio", method: "editPlayerProfile",
+      permission: "staff", options: [{ name: "member", type: "User", required: true, description: "Choose the player whose bio you want to edit." }],
+    },
     {
       name: "facts",
       description: "Facts you may see for a member",
@@ -488,22 +495,30 @@ export class Profiles extends commands.GroupCog {
     const open = await this.profile_visible(gid, owner_id, viewer);
     return open ? rows.filter((r) => !r.hidden) : [];
   }
-  async save_bio(interaction, bio) {
+  async save_bio(interaction, bio, edit) {
     const gid = interaction.guild_id || 0;
+    if (edit) {
+      await requireCommandAccess(interaction, "staff");
+      if (gid !== edit.guildId) throw new app_commands.CheckFailure("Reopen the profile editor in this server.");
+    }
+    const userId = edit?.player.id ?? interaction.user.id;
     bio = bio.trim();
     if (lengthOf(bio) > MAX_BIO) {
       throw new ProfileError(await this.t(gid, "bio_long", { max: MAX_BIO }));
     }
-    await this.member_row(gid, interaction.user.id);
-    this.db.execute(
-      "UPDATE profiles_members SET bio = ? WHERE guild_id = ? AND user_id = ?",
-      [bio, gid, interaction.user.id],
-    );
+    const previous = edit?.current ?? null;
+    const result = this.db.conn.execute(`
+      INSERT INTO profiles_members (guild_id, user_id, bio) VALUES (?, ?, ?)
+      ON CONFLICT (guild_id, user_id) DO UPDATE SET bio = excluded.bio
+      WHERE ? IS NULL OR profiles_members.bio = ?`, [gid, userId, bio, previous, previous]);
+    if (!result.rowcount) throw new ProfileError(await this.t(gid, "bio_changed"));
     await this.bot.events.publish("profile_updated", gid, {
-      user_id: interaction.user.id,
+      user_id: userId,
       key: "bio",
+      ...(edit && { actor_id: interaction.user.id, reviewNotified: true }),
     });
-    await notice(interaction, await this.t(gid, "saved"));
+    if (edit) await notice(interaction, await this.t(gid, "player_bio_saved", { user: `<@${userId}>` }));
+    else await notice(interaction, await this.t(gid, "saved"));
   }
   async clean_diary(gid, entry, title) {
     entry = entry.trim();
@@ -618,6 +633,15 @@ export class Profiles extends commands.GroupCog {
     const gid = interaction.guild_id || 0;
     const row = await this.member_row(gid, interaction.user.id);
     await interaction.response.send_modal(new BioModal(this, row["bio"]));
+  }
+  async editPlayerProfile(interaction, player) {
+    await requireCommandAccess(interaction, "staff");
+    const guildId = interaction.guild_id;
+    if (!player?.member || player.bot || player.guild?.id !== guildId) {
+      throw new app_commands.CheckFailure("Choose a player from this server.");
+    }
+    const { bio } = await this.member_row(guildId, player.id);
+    await interaction.response.send_modal(new BioModal(this, bio, { player, guildId, current: bio }));
   }
   async visibility(interaction, state) {
     const run = async () => {

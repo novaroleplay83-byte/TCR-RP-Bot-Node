@@ -5,7 +5,7 @@ import { mapImageFormat, renderMapVideo } from "../core/map_video.js";
 import { MAX_BODY, MAX_BUTTONS_PER_PAGE, PanelError, ROLE_PLAY_CHARACTERS_PAGE } from "../core/panel_engine.js";
 import { is_staff, neutralRoleId, requireCommandAccess } from "../core/perms.js";
 import { reviewMentions } from "../core/private_threads.js";
-import { staffLogChannel } from "../core/rp_logs.js";
+import { transcriptChannel } from "../core/rp_logs.js";
 import { banner } from "../core/theme.js";
 import { app_commands, discord, member, ui } from "../runtime/discord.js";
 import {
@@ -16,6 +16,7 @@ import { chooseRPPanel, SessionForm, sessionButton, sessionView } from "../ui/se
 import { WarError } from "../ui/war_ui.js";
 import { now } from "../runtime/values.js";
 import { MAX_TERMS } from "./war.js";
+import { CloseTicketButton } from "./tickets.js";
 
 export const NAMESPACE = "session";
 const procedureEvents = Object.keys(PROCEDURES).map((key) => `session_${key}`);
@@ -767,8 +768,10 @@ export class Session {
       for (const id of players) await thread.members.add(id);
       reviewers = await this.inviteDiscussionReviewers(thread, candidates);
       reviewNotified = await this.notifyDiscussion(parent, guildId, thread, players, reviewers, "A **court-martial ticket** has been opened.");
-      await thread.send(this.bot.components.payload({ view: sessionView("Court-martial request", notes) }));
-      await staffLogChannel(this.bot, parent.guild, "transcripts", { files: true }).catch((error) => {
+      const view = sessionView("Court-martial request", notes);
+      view.add_item(new ui.ActionRow(new CloseTicketButton()));
+      await thread.send(this.bot.components.payload({ view }));
+      await transcriptChannel(this.bot, parent.guild).catch((error) => {
         console.warn("Could not provision the transcript channel in guild %s: %s", guildId, error.message);
       });
     } catch (error) {

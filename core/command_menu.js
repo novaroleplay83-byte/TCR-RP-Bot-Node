@@ -37,13 +37,14 @@ function buttonRows(buttons) {
   return rows;
 }
 const CATEGORY_DETAILS = {
+  tickets: { title: "Tickets", summary: "Close a ticket thread and save its transcript." },
   articles: { title: "Articles", emoji: "📰", summary: "Choose the Articles channel and give points for approved articles." },
   clock: { title: "RP Clock", emoji: "⏱️", summary: "Set the game speed, plan phases and post a live RP progress tracker." },
   live_map: { title: "Live Map", emoji: "🌐", summary: "Publish the WW3 map and record verified territory, coalition, and diplomacy changes." },
   panels: { title: "Panels", emoji: "📋", summary: "Create and publish panels. Manage their pages and buttons, or import and export panel layouts." },
   server: { title: "Server Settings", emoji: "⚙️", summary: "View the bot's server settings and choose the Neutral Admin role." },
   points: { title: "Points", emoji: "🏆", summary: "Award points, record wins, view player logs, and manage the leaderboard." },
-  profile: { title: "Profiles", emoji: "👤", summary: "Browse participant diaries and manage profile fields and wording." },
+  profile: { title: "Profiles", emoji: "👤", summary: "Edit player bios and facts, browse diaries, and manage profile wording." },
   progress: { title: "Progress", emoji: "📈", summary: "Manage progress tracks, adjust player progress, and post progress panels." },
   recap: { title: "Recaps", emoji: "📜", summary: "Manage maps, run recap events, and configure level thresholds." },
   registration: { title: "Registration", emoji: "📝", summary: "Review applications, manage nations and capacity, and configure registration." },
@@ -71,6 +72,7 @@ function labelFor(name) {
 }
 
 function actionName(name) {
+  if (name === "edit_player_profile") return "Edit player profile";
   if (name === "create_rp") return "Create new RP";
   if (name === "rp_progress") return "RP progress";
   if (name === "characters") return "Role Play Characters";
@@ -92,7 +94,7 @@ function actionName(name) {
 function actionButton(name) {
   const words = name.split("_");
   const has = (...verbs) => verbs.some((verb) => words.includes(verb));
-  if (has("delete", "remove", "reset", "deny", "reject", "end", "stop"))
+  if (has("delete", "remove", "reset", "deny", "reject", "end", "stop", "close"))
     return { style: ButtonStyle.Danger, emoji: "⛔" };
   if (has("add", "create", "award", "win", "approve", "confirm", "start", "declare", "propose"))
     return { style: ButtonStyle.Success, emoji: "➕" };

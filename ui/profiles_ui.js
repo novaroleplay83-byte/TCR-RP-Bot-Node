@@ -7,8 +7,7 @@ import {
   isInstance,
   slice,
 } from "../runtime/values.js";
-import { discord } from "../runtime/discord.js";
-import { ui } from "../runtime/discord.js";
+import { app_commands, discord, ui } from "../runtime/discord.js";
 
 /** Helpers for the profiles cog: errors, notices, modals. Imports nothing from cogs. */
 
@@ -40,6 +39,7 @@ export async function guarded(interaction, action) {
   try {
     await action();
   } catch (error) {
+    if (error instanceof app_commands.CheckFailure) throw error;
     if (isInstance(error, ProfileError)) {
       const e = error;
       await notice(interaction, asText(e), { error: true });
@@ -54,13 +54,14 @@ export async function guarded(interaction, action) {
   }
 }
 
-/** The member edits their own bio and diary-free profile text. */
+/** Edits a player's profile bio. */
 export class BioModal extends ui.Modal {
-  constructor(cog, current) {
-    super({ title: "Your profile bio" });
+  constructor(cog, current, edit) {
+    super({ title: edit ? `Edit bio for ${edit.player.display_name}` : "Your profile bio" });
     this.cog = cog;
+    this.edit = edit;
     this.bio = new ui.TextInput({
-      label: "Bio (shown on your profile)",
+      label: edit ? "Profile bio (leave blank to clear)" : "Bio (shown on your profile)",
       style: discord.TextStyle.paragraph,
       max_length: 800,
       required: false,
@@ -70,7 +71,7 @@ export class BioModal extends ui.Modal {
   }
   async on_submit(interaction) {
     await guarded(interaction, () =>
-      this.cog.save_bio(interaction, this.bio.value),
+      this.cog.save_bio(interaction, this.bio.value, this.edit),
     );
   }
 }
