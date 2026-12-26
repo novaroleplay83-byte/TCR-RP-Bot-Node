@@ -13,10 +13,10 @@ import {
   characterDetails, characterForm, chooseCharacter, mechanicDetails, runSessionSetup,
 } from "../ui/session_setup.js";
 import { chooseRPPanel, SessionForm, sessionButton, sessionView } from "../ui/session_ui.js";
+import { closeTicketRow } from "../ui/tickets_ui.js";
 import { WarError } from "../ui/war_ui.js";
 import { now } from "../runtime/values.js";
 import { MAX_TERMS } from "./war.js";
-import { CloseTicketButton } from "./tickets.js";
 
 export const NAMESPACE = "session";
 const procedureEvents = Object.keys(PROCEDURES).map((key) => `session_${key}`);
@@ -694,7 +694,9 @@ export class Session {
       const reviewNotified = await this.notifyDiscussion(parent, interaction.guild_id, thread, players, reviewers,
         `A **${title.toLowerCase()}** request is awaiting review.` +
           (reviewers.length ? "" : "\nNo Neutral Admin could be added here. Staff can decide this under **Admin → Diplomacy**."));
-      const review = await thread.send(this.bot.components.payload({ view: await war.review_view(item) }));
+      const view = await war.review_view(item);
+      view.add_item(closeTicketRow());
+      const review = await thread.send(this.bot.components.payload({ view }));
       war.finishProcedure(item, BigInt(thread.id), BigInt(review.id));
       this.bot.events.publish_nowait("diplomacy_submitted", interaction.guild_id, { itemId, reviewNotified });
     } catch (error) {
@@ -769,9 +771,9 @@ export class Session {
       reviewers = await this.inviteDiscussionReviewers(thread, candidates);
       reviewNotified = await this.notifyDiscussion(parent, guildId, thread, players, reviewers, "A **court-martial ticket** has been opened.");
       const view = sessionView("Court-martial request", notes);
-      view.add_item(new ui.ActionRow(new CloseTicketButton()));
+      view.add_item(closeTicketRow());
       await thread.send(this.bot.components.payload({ view }));
-      await transcriptChannel(this.bot, parent.guild).catch((error) => {
+      await transcriptChannel(this.bot, parent.guild, "courtMartial").catch((error) => {
         console.warn("Could not provision the transcript channel in guild %s: %s", guildId, error.message);
       });
     } catch (error) {

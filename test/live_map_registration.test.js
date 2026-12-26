@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { ApplicationFlagsBitField, ChannelType, Collection, ComponentType, PermissionFlagsBits, PermissionsBitField } from "discord.js";
+import { ApplicationFlagsBitField, ButtonStyle, ChannelType, Collection, ComponentType, MessageFlags, PermissionFlagsBits, PermissionsBitField } from "discord.js";
 import { RPBot } from "../bot.js";
+import { import_panel } from "../core/panel_engine.js";
+import { sessionPanel } from "../ui/session_setup.js";
 import { is_staff, NEUTRAL_ADMIN_ROLE_ID, neutralReviewMention, set_neutral_role_id } from "../core/perms.js";
 import { Database } from "../core/db.js";
 import { MIGRATIONS as registrationMigrations } from "../cogs/registration.js";
@@ -62,6 +64,7 @@ function mockDiscord(t, bot, channels = new Collection()) {
     });
   }
   rawGuild.members.fetch = async (id) => typeof id === "string" ? rawGuild.members.cache.get(id) : rawGuild.members.cache;
+  staffRole.members = rawGuild.members.cache.filter((member) => member.roles.cache.has(staffRole.id));
 
   let next = 900100000000000000n + BigInt(channels.size * 10000);
   function createChannel({ name, type, parentId, invitable, permissionOverwrites }) {
@@ -71,6 +74,8 @@ function mockDiscord(t, bot, channels = new Collection()) {
     const invited = new Set();
     const channel = {
       id, name, type, parentId, invitable, ownerId: BOT, guildId: String(GUILD), guild: rawGuild,
+      get parent() { return channels.get(this.parentId); },
+      setParent: async (categoryId) => { channel.parentId = categoryId; },
       permissionOverwrites: { cache: new Collection(permissionOverwrites?.map(({ id, type, allow, deny }) => [id, {
         id, type, allow: new PermissionsBitField(allow), deny: new PermissionsBitField(deny),
       }])) },
@@ -93,8 +98,8 @@ function mockDiscord(t, bot, channels = new Collection()) {
         const message = { id: String(++next), author: { id: BOT }, createdTimestamp: Date.now(), attachments: [], stickers: [] };
         message.edit = async (payload) => {
           Object.assign(message, payload, {
-            embeds: (payload.embeds ?? []).map((embed) => embed.toJSON()),
-            components: payload.components ?? [], content: payload.content ?? "",
+            embeds: payload.embeds?.map((embed) => embed.toJSON()) ?? message.embeds ?? [],
+            components: payload.components ?? message.components ?? [], content: payload.content ?? message.content ?? "",
           });
           return message;
         };
@@ -127,6 +132,26 @@ function mockDiscord(t, bot, channels = new Collection()) {
   const dms = [];
   t.mock.method(bot, "get_user", (id) => ({ send: async (message) => dms.push({ id, message }) }));
   return { channels, created, rawGuild, wrappedGuild, dms };
+}
+
+async function clickClose(bot, thread, userId = REVIEWER) {
+  const controls = [...(await thread.messages.fetch()).values()].flatMap((message) =>
+    message.components.flatMap((row) => row.components ?? []).filter((button) => button.custom_id === "tcr:ticket:close"));
+  assert.equal(controls.length, 1);
+  assert.equal(controls[0].style, ButtonStyle.Danger);
+  let flags, reply;
+  const raw = {
+    customId: controls[0].custom_id, component: controls[0], guildId: thread.guildId, channelId: thread.id,
+    user: { id: String(userId) }, member: { roles: userId === REVIEWER ? [NEUTRAL_ADMIN_ROLE_ID] : [], permissions: "0" },
+    isAutocomplete: () => false, isChatInputCommand: () => false, isModalSubmit: () => false,
+    isMessageComponent: () => true, isStringSelectMenu: () => false,
+    deferReply: (payload) => { raw.deferred = true; flags = payload.flags; },
+    reply: (payload) => { flags = payload.flags; reply = payload.content; },
+    editReply: (payload) => { reply = payload.content; },
+  };
+  await bot.handleInteraction(raw);
+  assert.ok(flags & MessageFlags.Ephemeral);
+  return reply;
 }
 
 test("role IDs authorize channel and thread interactions without a role-name fallback", async (t) => {
@@ -195,6 +220,8 @@ test("applications seed and paginate eligible nations, deliver privately, serial
   const original = (await threads[0].messages.fetch()).first();
   assert.ok(original.embeds[0].fields.some(({ value }) => value.includes("I will play")));
   assert.deepEqual(original.components[0].components.map(({ custom_id }) => custom_id), ["tcr:registration:a:1", "tcr:registration:d:1"]);
+  assert.match(await clickClose(bot, threads[0]), /Approve or deny this application/);
+  assert.equal(threads[0].archived, false);
   bot.db.execute("UPDATE registration_requests SET review_channel_id = NULL, review_message_id = NULL, alert_message_id = NULL, review_sync = 1 WHERE id = 1");
   await registration.reviews.sync(GUILD, 1);
   assert.equal(threads[0].deliveries.length, 1);
@@ -210,7 +237,7 @@ test("applications seed and paginate eligible nations, deliver privately, serial
   assert.match(original.embeds[0].fields.at(-1).value, /Approved/);
   assert.deepEqual(threads[0].deliveries.at(-1).allowedMentions.users, [String(APPLICANT)]);
   assert.match(threads[0].deliveries.at(-1).content, /assigned nation is on your profile.*Bio/);
-  const transcripts = discord.created.find(({ name }) => name === "transcripts");
+  const transcripts = discord.created.find(({ name }) => name === "application-transcripts");
   assert.match(transcripts.deliveries[0].files[0].attachment.toString(), /I will play the US/);
   const profiles = bot.get_cog("Profiles");
   assert.equal((await profiles.facts_for(GUILD, APPLICANT, applicant)).find(({ key }) => key === "nation").value, "United States");
@@ -341,6 +368,8 @@ test("every trade offer alerts Neutral Admins, and the recipient can complete it
   }
   assert.match(JSON.stringify(threads[0].deliveries[0].components), /Small private note/);
   assert.match(JSON.stringify(threads[1].deliveries[0].components), /Large private note/);
+  assert.match(await clickClose(bot, threads[0]), /trade is still in progress/);
+  assert.equal(threads[0].archived, false);
 
   const click = (action, id, user) => bot.components.route({
     customId: `tcr:trade:${action}:${id}`,
@@ -357,7 +386,7 @@ test("every trade offer alerts Neutral Admins, and the recipient can complete it
   const review = (await threads[1].messages.fetch()).first();
   assert.ok(!review.components[0].components.some(({ type }) => type === ComponentType.ActionRow));
   assert.equal(parent.deliveries.length, 2);
-  const transcripts = created.find(({ name }) => name === "transcripts");
+  const transcripts = created.find(({ name }) => name === "trade-transcripts");
   assert.equal(transcripts.deliveries.length, 2);
   assert.match(transcripts.deliveries[1].files[0].attachment.toString(), /Large private note/);
 
@@ -413,10 +442,123 @@ test("trade alerts arrive even when private threads are unavailable, and retries
   const expiring = await trades.create_offer(
     interaction(bot, actor(APPLICANT, wrappedGuild), wrappedGuild), SECOND, "Tools", "Wood", "",
   );
+  const intent = t.mock.method(bot.get_cog("Tickets"), "hasMessageContent", () => false);
   await trades.on_expire_timer({ guild_id: GUILD, payload: { offer_id: expiring } });
   const expired = created.find(({ name }) => name === `Trade offer #${expiring}`);
   assert.equal((await trades.offer(GUILD, expiring)).status, "expired");
   assert.equal(expired.archived && expired.locked, true);
+  assert.equal((await trades.offer(GUILD, expiring)).thread_sync, 1);
+  intent.mock.restore();
+  await trades.threads.retry();
+  assert.equal((await trades.offer(GUILD, expiring)).thread_sync, 0);
+  const transcripts = created.find(({ name }) => name === "trade-transcripts");
+  assert.equal(transcripts.deliveries.at(-1).files[0].name, `ticket-${expired.id}.txt`);
+});
+
+test("channel setup creates and reuses staff-only transcript channels under RP Logs", async (t) => {
+  const bot = new RPBot(":memory:");
+  await bot.load();
+  t.after(() => bot.close());
+  const { created, rawGuild } = mockDiscord(t, bot);
+  const setup = bot.get_cog("Channels");
+  await setup.ensure(rawGuild);
+  await setup.ensure(rawGuild);
+  const destinations = created.filter(({ name }) => name.endsWith("transcripts"));
+  assert.deepEqual(destinations.map(({ name }) => name).sort(), [
+    "application-transcripts", "court-martial-transcripts", "diplomacy-transcripts", "trade-transcripts", "transcripts",
+  ]);
+  for (const channel of destinations) {
+    assert.equal(channel.parent.name, "RP Logs");
+    const rules = channel.permissionOverwrites.cache;
+    assert.ok(rules.get(rawGuild.id).deny.has(PermissionFlagsBits.ViewChannel));
+    assert.ok(rules.get(NEUTRAL_ADMIN_ROLE_ID).allow.has(PermissionFlagsBits.ViewChannel));
+    assert.ok(rules.get(BOT).allow.has(PermissionFlagsBits.AttachFiles));
+  }
+});
+
+test("in-thread closes require an NA and send court-martial and diplomacy transcripts to separate staff channels", async (t) => {
+  const bot = new RPBot(":memory:");
+  await bot.load();
+  t.after(() => bot.close());
+  const { channels, created, rawGuild, wrappedGuild } = mockDiscord(t, bot);
+  const parent = await rawGuild.channels.create({ name: "rp", type: ChannelType.GuildText });
+  t.mock.method(bot.channels, "fetch", async (id) => channels.get(id));
+  await import_panel(bot.panels.store, GUILD, sessionPanel({ title: "Winter", key: "winter" }));
+  const session = bot.get_cog("Session");
+  const open = () => ({ ...interaction(bot, actor(APPLICANT, wrappedGuild), wrappedGuild), channel_id: BigInt(parent.id) });
+  await session.createDiscussion(open(), "winter", "peace", {
+    participants: [String(SECOND)], notes: "Private peace terms", minutes: "5", visibility: "secret",
+  });
+  const diplomacy = created.find(({ name }) => name === "Diplomacy request #1");
+  assert.match(await clickClose(bot, diplomacy), /Approve or deny this diplomacy request/);
+  assert.equal(diplomacy.archived, false);
+  const staff = actor(REVIEWER, wrappedGuild, { roles: [NEUTRAL_ADMIN_ROLE_ID] });
+  await bot.get_cog("War").review_action(interaction(bot, staff, wrappedGuild), "td", 1, "Terms unresolved");
+  diplomacy.name = "Renamed discussion";
+  const exposed = await rawGuild.channels.create({ name: "diplomacy-transcripts", type: ChannelType.GuildText });
+  assert.match(await clickClose(bot, diplomacy), /#diplomacy-transcripts permissions/);
+  assert.equal(diplomacy.archived, false);
+  assert.equal(exposed.deliveries.length, 0);
+  channels.delete(exposed.id);
+
+  await session.createCourtMartial(open(), "winter", { notes: "Confidential case details" });
+  const court = created.find(({ name }) => name === "Court-martial");
+  assert.match(await clickClose(bot, court, APPLICANT), /Only Neutral Admins/);
+  assert.equal(court.archived, false);
+
+  for (const [thread, name, details] of [
+    [diplomacy, "diplomacy-transcripts", /Private peace terms[\s\S]*Terms unresolved/],
+    [court, "court-martial-transcripts", /Confidential case details/],
+  ]) {
+    const [first, second] = await Promise.all([clickClose(bot, thread), clickClose(bot, thread)]);
+    assert.equal(first, second);
+    assert.ok(thread.archived && thread.locked);
+    const destination = channels.find((channel) => channel.name === name);
+    assert.ok(destination.permissionOverwrites.cache.get(rawGuild.id).deny.has(PermissionFlagsBits.ViewChannel));
+    assert.ok(destination.permissionOverwrites.cache.get(NEUTRAL_ADMIN_ROLE_ID).allow.has(PermissionFlagsBits.ViewChannel));
+    assert.equal(destination.deliveries.length, 1);
+    assert.ok(first.includes(`/channels/${rawGuild.id}/${destination.id}/`));
+    const transcript = destination.deliveries[0].files[0].attachment.toString();
+    assert.match(transcript, details);
+    assert.ok(transcript.includes(`Closed by: ${REVIEWER}`));
+  }
+  assert.ok(!created.some(({ name }) => name === "transcripts"));
+});
+
+test("startup adds missing ticket buttons once without reopening threads or replacing existing reviews", async (t) => {
+  const bot = new RPBot(":memory:");
+  await bot.load();
+  t.after(() => bot.close());
+  const { created, rawGuild, wrappedGuild } = mockDiscord(t, bot);
+  const parent = await rawGuild.channels.create({ name: "court-martial", type: ChannelType.GuildText });
+  const court = await parent.threads.create({ name: "Old case", type: ChannelType.PrivateThread });
+  const request = await court.send({ components: [{
+    type: ComponentType.Container, components: [{ type: ComponentType.TextDisplay, content: "## Court-martial request" }],
+  }] });
+  const registration = bot.get_cog("Registration");
+  registration.initializeRoster(GUILD);
+  const nation = bot.db.fetchval("SELECT id FROM registration_nations WHERE guild_id = ? LIMIT 1", [GUILD]);
+  await registration.submit(interaction(bot, actor(APPLICANT, wrappedGuild), wrappedGuild), [nation], "Original note");
+  const application = created.find(({ name }) => name === "Nation application #1");
+  const review = (await application.messages.fetch()).first();
+  review.components = review.components.slice(0, 1);
+  const archived = await parent.threads.create({ name: "Archived case", type: ChannelType.PrivateThread });
+  archived.archived = true;
+  const fetch = t.mock.method(archived.messages, "fetch");
+  for (const thread of [court, application, archived]) bot.channels.cache.set(thread.id, thread);
+  const tickets = bot.get_cog("Tickets");
+  await tickets.cog_ready();
+  await tickets.cog_ready();
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.ok(archived.archived);
+  assert.equal(request.components.length, 2);
+  assert.equal(request.components[1].components[0].custom_id, "tcr:ticket:close");
+  assert.equal(review.components.length, 2);
+  assert.equal(review.components[0].components[0].custom_id, "tcr:registration:a:1");
+  assert.equal(review.components[1].components[0].custom_id, "tcr:ticket:close");
+  assert.match(JSON.stringify(review.embeds), /Original note/);
+  assert.equal(court.deliveries.length, 1);
+  assert.equal(application.deliveries.length, 1);
 });
 
 test("RP logs reuse staff channels, recreate deleted destinations, and withhold entries from public channels", async (t) => {

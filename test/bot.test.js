@@ -96,6 +96,7 @@ test("startup publishes only the two menu commands", async (t) => {
     "tcr:registration:a:3",
     "tcr:trade:d:5",
     "tcr:war:wa:9",
+    "tcr:ticket:close",
   ]) {
     assert.equal(
       [...bot.dynamicItems].filter((item) => item.template.test(id)).length,
@@ -573,7 +574,7 @@ test("the Neutral Admin role grants full bot admin access without Discord admin 
     },
   });
   const replies = [];
-  const interact = (member, customId, fields) => bot.handleInteraction({
+  const interact = (member, customId, fields, values) => bot.handleInteraction({
     guild: rawGuild,
     guildId: rawGuild.id,
     user,
@@ -583,8 +584,8 @@ test("the Neutral Admin role grants full bot admin access without Discord admin 
     isAutocomplete: () => false,
     isModalSubmit: () => Boolean(fields),
     isMessageComponent: () => !fields,
-    isStringSelectMenu: () => false,
-    fields,
+    isStringSelectMenu: () => Boolean(values),
+    fields, values,
     reply: (payload) => replies.push(payload),
     showModal: (payload) => replies.push(payload),
   });
@@ -596,7 +597,11 @@ test("the Neutral Admin role grants full bot admin access without Discord admin 
   assert.ok(replies.at(-1).flags & MessageFlags.Ephemeral);
 
   await click("panels", "page_edit", neutral);
-  assert.equal(replies.at(-1).title, "Edit page");
+  const pages = replies.at(-1).components[0].components.at(-1).components[0];
+  assert.equal(pages.placeholder, "Choose a page");
+  assert.equal(pages.options[0].label, "Guide");
+  await interact(neutral, pages.custom_id, undefined, [pages.options[0].value]);
+  assert.equal(replies.at(-1).title, "Page guide/home");
 
   await click("points", "settings", neutral);
   const run = replies.at(-1).components.find(({ type }) => type === ComponentType.ActionRow).components[0];
@@ -883,11 +888,22 @@ test("/admin lists all staff actions for the bot admin and runs actions through 
     assert.ok(rows.every(({ length }) => length <= 5));
     const buttons = rows.flat();
     actionCount += buttons.length;
+    const categoryMenu = reply;
     assert.equal(buttons.length, group.options.length);
     assert.ok(buttons.every(({ type }) => type === ComponentType.Button));
     for (const [index, command] of group.options.entries()) {
       if (!command.options?.length) continue;
       await click(buttons[index]);
+      if (group.name === "panels" && command.options.some(({ name }) => ["panel", "button_id"].includes(name))) {
+        assert.match(reply.content, /No panels yet/);
+        reply = categoryMenu;
+        continue;
+      }
+      if (group.name === "progress" && command.options.some(({ name }) => name === "track")) {
+        assert.match(readText(reply.components), /No tracks yet/);
+        reply = categoryMenu;
+        continue;
+      }
       assert.equal(modal.components.length, command.options.length);
       assert.ok(modal.components.every(({ type }) => type === ComponentType.Label));
     }
@@ -1557,6 +1573,7 @@ test("RP diplomacy keeps requests private until approval and keeps secret treati
   assert.match(sent[0].content, /<@&1580491405342671040>/);
   assert.deepEqual(sent[0].allowedMentions, { parse: [], roles: ["1580491405342671040"], users: [String(PLAYER), target], repliedUser: false });
   assert.match(readText(sent[1].components), /in-game armistice/);
+  assert.equal(sent[1].components.at(-1).components[0].custom_id, "tcr:ticket:close");
   assert.doesNotMatch(sent[0].content, /armistice/);
   assert.doesNotMatch(replies.at(-1)[0], /armistice/);
   const item = await war.item(GUILD_ID, 1);
@@ -1588,6 +1605,7 @@ test("RP diplomacy keeps requests private until approval and keeps secret treati
   assert.deepEqual(announcements, []);
   assert.match(readText(decisions[0].components), /in-game armistice[\s\S]*Approved by/);
   assert.equal(decisions[0].components[0].components.some(({ type }) => type === ComponentType.ActionRow), false);
+  assert.equal(decisions[0].components.at(-1).components[0].custom_id, "tcr:ticket:close");
   for (const [ownerId, viewer] of [[PLAYER, member()], [BigInt(target), member(BigInt(target))]]) {
     const profile = mockInteraction(viewer);
     await profiles.view(profile.interaction, member(ownerId));
@@ -1958,8 +1976,8 @@ test("existing RP panels open private court-martial tickets in a dedicated chann
   await modal.on_submit(interaction, fields("France"));
   assert.deepEqual(sent[secondTicketStart].allowedMentions.users, [String(PLAYER), judge, secondJudge]);
   assert.deepEqual(sent[secondTicketStart + 1].allowedMentions, { parse: [], users: [moderator], repliedUser: false });
-  assert.deepEqual(createdChannels, ["court-martial", "transcripts"]);
-  assert.equal(textChannels.get(transcriptId).name, "transcripts");
+  assert.deepEqual(createdChannels, ["court-martial", "court-martial-transcripts"]);
+  assert.equal(textChannels.get(transcriptId).name, "court-martial-transcripts");
   assert.ok(textChannels.get(transcriptId).permissionOverwrites.cache.get(rawGuild.id).deny.has(PermissionFlagsBits.ViewChannel));
 });
 

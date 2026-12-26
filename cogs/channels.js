@@ -1,6 +1,6 @@
 import { ChannelType, Events, OverwriteType, PermissionFlagsBits } from "discord.js";
 import { KeyedQueue, namedTextChannel } from "../core/discord_channels.js";
-import { LOG_CHANNELS, staffLogChannel, transcriptChannel } from "../core/rp_logs.js";
+import { LOG_CHANNELS, TRANSCRIPT_CHANNELS, staffLogChannel, transcriptChannel } from "../core/rp_logs.js";
 
 /**
  * Creates the channels the bot needs when they are missing. Runs at startup, when the bot joins a server and
@@ -15,7 +15,7 @@ export const NAMESPACE = "channels";
 export const MIGRATIONS = [];
 export const MAIN_CATEGORY = "RP";
 export const LOG_CATEGORY = "RP Logs";
-const LOG_NAMES = [...LOG_CHANNELS, "transcripts"];
+const LOG_NAMES = [...LOG_CHANNELS, ...Object.values(TRANSCRIPT_CHANNELS)];
 const DELETE_DELAY_MS = 5_000;
 const { ViewChannel, ReadMessageHistory, SendMessages } = PermissionFlagsBits;
 
@@ -116,7 +116,7 @@ export class Channels {
       })],
       // A single log channel saved in the server settings replaces the separate log channels.
       ...LOG_CHANNELS.map((name) => [name, () => staffLogChannel(this.bot, guild, name, { configuredId: logChannelId })]),
-      ["transcripts", () => transcriptChannel(this.bot, guild)],
+      ...Object.entries(TRANSCRIPT_CHANNELS).map(([kind, name]) => [name, () => transcriptChannel(this.bot, guild, kind)]),
     ];
   }
 

@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
-import { ApplicationFlagsBitField, ButtonStyle, ChannelType, ComponentType, MessageFlags, PermissionFlagsBits, escapeMarkdown } from "discord.js";
+import { ApplicationFlagsBitField, ChannelType, ComponentType, Events, MessageFlags, PermissionFlagsBits, escapeMarkdown } from "discord.js";
 import { KeyedQueue } from "../core/discord_channels.js";
 import { is_neutral_admin } from "../core/perms.js";
 import { NO_MENTIONS } from "../core/private_threads.js";
-import { transcriptChannel } from "../core/rp_logs.js";
-import { app_commands, ui } from "../runtime/discord.js";
+import { TRANSCRIPT_CHANNELS, transcriptChannel } from "../core/rp_logs.js";
+import { app_commands } from "../runtime/discord.js";
+import { CloseTicketButton, closeTicketRow } from "../ui/tickets_ui.js";
+
+export { CloseTicketButton };
 
 export const NAMESPACE = "tickets";
 export const MIGRATIONS = [`
@@ -87,27 +90,11 @@ async function transcriptParts(thread, lastSaved) {
   return parts;
 }
 
-export class CloseTicketButton extends ui.DynamicItem {
-  static template = /^tcr:ticket:close$/;
-
-  constructor() {
-    super(new ui.Button({ label: "Close ticket", style: ButtonStyle.Danger, custom_id: "tcr:ticket:close" }));
-  }
-
-  static from_custom_id() {
-    return new CloseTicketButton();
-  }
-
-  async callback(interaction) {
-    await interaction.client.get_cog("Tickets").close(interaction);
-  }
-}
-
 export class Tickets {
   static commandGroup = { name: "tickets", description: "Close ticket threads and save their transcripts" };
   static slashCommands = [{
     name: "close_ticket", permission: "staff", method: "close",
-    description: "Lock and archive a ticket thread and save its conversation to #transcripts.",
+    description: "Lock a ticket thread and save its conversation in the matching staff transcript channel.",
     options: [{ name: "thread", type: "String", required: false, max_length: 125,
       description: "Leave blank for this thread, or enter a Discord thread link or ID." }],
   }];
@@ -116,10 +103,56 @@ export class Tickets {
     this.bot = bot;
     this.db = bot.db;
     this.queue = new KeyedQueue();
+    this.restoring = Promise.resolve();
   }
 
   cog_load() {
     this.bot.add_dynamic_items(CloseTicketButton);
+    this.bot.on(Events.ThreadUpdate, this.onThreadUpdate);
+  }
+
+  cog_ready() {
+    // Discord includes active threads in the initial guild cache. Leave archived tickets alone.
+    for (const channel of this.bot.channels.cache.values()) this.restoreButton(channel);
+    return this.restoring;
+  }
+
+  onThreadUpdate(previous, thread) {
+    if (previous.archived && !thread.archived) this.restoreButton(thread);
+  }
+
+  async cog_unload() {
+    this.bot.off(Events.ThreadUpdate, this.onThreadUpdate);
+    this.bot.remove_dynamic_items(CloseTicketButton);
+    await this.restoring;
+  }
+
+  restoreButton(thread) {
+    if (thread.type !== ChannelType.PrivateThread || thread.ownerId !== this.bot.user.id || thread.archived || thread.locked) return;
+    // Check older tickets one at a time, without posting new messages or pinging participants.
+    this.restoring = this.restoring
+      .then(() => this.queue.run(thread.id, () => this.addMissingButton(thread)))
+      .catch((error) => console.warn("Could not update ticket %s: %s", thread.id, error.message));
+    return this.restoring;
+  }
+
+  async addMissingButton(thread) {
+    if (thread.archived || thread.locked) return;
+    const ticket = this.ticketInfo(thread);
+    let message;
+    if (ticket.message_id) {
+      message = await thread.messages.fetch(String(ticket.message_id));
+    } else if (ticket.kind === "courtMartial") {
+      const opening = await thread.messages.fetch({ after: thread.id, limit: 25, cache: false });
+      message = opening.find((post) => post.author.id === this.bot.user.id &&
+        post.components.flatMap(componentText).includes("## Court-martial request"));
+    }
+    if (!message || message.author.id !== this.bot.user.id || thread.archived || thread.locked) return;
+    if (message.components.some((row) => row.components?.some((button) =>
+      CloseTicketButton.template.test(button.customId ?? button.custom_id)))) return;
+    // A decision made during the fetch replaces the original controls itself.
+    if (ticket.status !== this.ticketInfo(thread).status) return;
+    await message.edit({ components: [...message.components, closeTicketRow().toJSON()], allowedMentions: NO_MENTIONS });
   }
 
   hasMessageContent() {
@@ -127,6 +160,12 @@ export class Tickets {
       ApplicationFlagsBitField.Flags.GatewayMessageContent,
       ApplicationFlagsBitField.Flags.GatewayMessageContentLimited,
     ]) ?? false;
+  }
+
+  requireMessageContent() {
+    if (!this.hasMessageContent()) {
+      throw new Failure("Enable Message Content Intent for the bot in the Discord Developer Portal before exporting tickets.");
+    }
   }
 
   async fetchThread(guild, id) {
@@ -154,14 +193,37 @@ export class Tickets {
     throw new Failure("You need access to the ticket and its message history to close it.");
   }
 
-  checkReview(thread) {
-    const ids = [BigInt(thread.guildId), BigInt(thread.id)];
-    const pending = this.db.fetchval(`
-      SELECT 'registration' FROM registration_requests WHERE guild_id = ?1 AND review_channel_id = ?2 AND (status = 'pending' OR (review_sync = 1 AND ?3))
-      UNION ALL SELECT 'trade' FROM trades_offers WHERE guild_id = ?1 AND channel_id = ?2 AND (status IN ('open', 'accepted') OR (thread_sync = 1 AND ?3))
-      UNION ALL SELECT 'diplomacy' FROM war_items WHERE guild_id = ?1 AND review_channel_id = ?2 AND status = 'pending'
-      LIMIT 1`, [...ids, !(thread.archived && thread.locked)]);
-    if (pending) throw new Failure(`Finish the ${pending} workflow before closing this ticket.`);
+  ticketInfo(thread) {
+    // Use the saved thread IDs even if staff renamed the thread or its parent.
+    const item = this.db.fetchone(`
+      SELECT 'application' AS kind, review_message_id AS message_id, status, review_sync AS syncing
+        FROM registration_requests WHERE guild_id = ?1 AND review_channel_id = ?2
+      UNION ALL SELECT 'trade', message_id, status, thread_sync
+        FROM trades_offers WHERE guild_id = ?1 AND channel_id = ?2
+      UNION ALL SELECT 'diplomacy', review_message_id, status, 0
+        FROM war_items WHERE guild_id = ?1 AND review_channel_id = ?2
+      LIMIT 1`, [BigInt(thread.guildId), BigInt(thread.id)]);
+    if (item) return item;
+    // Court-martial tickets have a dedicated parent and no separate review record.
+    if (thread.parent?.name === "court-martial" || (thread.ownerId === this.bot.user.id && thread.name === "Court-martial")) {
+      return { kind: "courtMartial" };
+    }
+    return { kind: "other" };
+  }
+
+  checkReview(thread, { kind, status, syncing } = this.ticketInfo(thread)) {
+    if (kind === "diplomacy" && status === "pending") {
+      throw new Failure("Approve or deny this diplomacy request before closing the ticket.");
+    }
+    if (kind === "application" && status === "pending") {
+      throw new Failure("Approve or deny this application first. The bot will close the ticket and save the transcript automatically.");
+    }
+    if (kind === "trade" && ["open", "accepted"].includes(status)) {
+      throw new Failure("This trade is still in progress. The bot will close the ticket and save the transcript when the trade ends.");
+    }
+    if (syncing && !(thread.archived && thread.locked)) {
+      throw new Failure("The bot is still updating this ticket. Please try again shortly.");
+    }
   }
 
   async close(interaction, target) {
@@ -174,15 +236,16 @@ export class Tickets {
     const url = await this.queue.run(id, async () => {
       const thread = await this.fetchThread(guild, id);
       await this.checkAccess(thread, actorId);
-      this.checkReview(thread);
-      if (!this.hasMessageContent()) throw new Failure("Enable Message Content Intent for the bot in the Discord Developer Portal before exporting tickets.");
+      const ticket = this.ticketInfo(thread);
+      this.checkReview(thread, ticket);
+      this.requireMessageContent();
       if (!thread.permissionsFor(this.bot.user)?.has([ViewChannel, ReadMessageHistory, ManageThreads])) {
         throw new Failure("The bot needs View Channel, Read Message History and Manage Threads in this ticket.");
       }
       let destination;
       let closed = thread;
       try {
-        destination = await transcriptChannel(this.bot, guild);
+        destination = await transcriptChannel(this.bot, guild, ticket.kind);
         if (!thread.archived || !thread.locked) {
           const reason = `Ticket closed by Neutral Admin ${actorId}`;
           // Discord requires an archived thread to be reopened before changing its lock.
@@ -191,7 +254,7 @@ export class Tickets {
         }
       } catch (error) {
         console.warn("Could not close ticket %s: %s", id, error.message);
-        throw new Failure("Could not close the ticket. Check the ticket and #transcripts permissions and try again.");
+        throw new Failure(`Could not close the ticket. Check the ticket and #${TRANSCRIPT_CHANNELS[ticket.kind]} permissions and try again.`);
       }
       try {
         return await this.saveTranscript(closed, destination, actorId);
@@ -204,12 +267,13 @@ export class Tickets {
   }
 
   archiveWorkflow(thread, actorId) {
-    if (!this.hasMessageContent()) return;
     return this.queue.run(thread.id, async () => {
+      // Keep the workflow's delivery retry pending if an export is temporarily unavailable.
+      this.requireMessageContent();
       if (!thread.permissionsFor(this.bot.user)?.has([ViewChannel, ReadMessageHistory])) {
         throw new Error(`The bot needs View Channel and Read Message History in #${thread.name}.`);
       }
-      const destination = await transcriptChannel(this.bot, thread.guild);
+      const destination = await transcriptChannel(this.bot, thread.guild, this.ticketInfo(thread).kind);
       return this.saveTranscript(thread, destination, actorId);
     });
   }

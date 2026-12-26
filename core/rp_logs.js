@@ -36,8 +36,16 @@ export async function staffLogChannel(bot, guild, name, { configuredId, files = 
   return channel;
 }
 
-export function transcriptChannel(bot, guild) {
-  return staffLogChannel(bot, guild, "transcripts", { files: true });
+export const TRANSCRIPT_CHANNELS = {
+  application: "application-transcripts",
+  trade: "trade-transcripts",
+  diplomacy: "diplomacy-transcripts",
+  courtMartial: "court-martial-transcripts",
+  other: "transcripts",
+};
+
+export function transcriptChannel(bot, guild, kind = "other") {
+  return staffLogChannel(bot, guild, TRANSCRIPT_CHANNELS[kind], { files: true });
 }
 
 const application = ({ request_id, user_id, reviewer_id }) =>

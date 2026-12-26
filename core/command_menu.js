@@ -37,15 +37,15 @@ function buttonRows(buttons) {
   return rows;
 }
 const CATEGORY_DETAILS = {
-  tickets: { title: "Tickets", summary: "Close a ticket thread and save its transcript." },
+  tickets: { title: "Tickets", summary: "Use Close ticket inside the ticket, or enter a thread link or ID here to close it or retry a transcript." },
   articles: { title: "Articles", emoji: "📰", summary: "Choose the Articles channel and give points for approved articles." },
   clock: { title: "RP Clock", emoji: "⏱️", summary: "Set the game speed, plan phases and post a live RP progress tracker." },
   live_map: { title: "Live Map", emoji: "🌐", summary: "Publish the WW3 map and record verified territory, coalition, and diplomacy changes." },
-  panels: { title: "Panels", emoji: "📋", summary: "Create and publish panels. Manage their pages and buttons, or import and export panel layouts." },
+  panels: { title: "Panels", emoji: "📋", summary: "Use **Settings** for the panel name and banner. Use **Edit page** for its text or **Edit button** to choose a button by name." },
   server: { title: "Server Settings", emoji: "⚙️", summary: "View the bot's server settings and choose the Neutral Admin role." },
   points: { title: "Points", emoji: "🏆", summary: "Award points, record wins, view player logs, and manage the leaderboard." },
   profile: { title: "Profiles", emoji: "👤", summary: "Edit player bios and facts, browse diaries, and manage profile wording." },
-  progress: { title: "Progress", emoji: "📈", summary: "Manage progress tracks, adjust player progress, and post progress panels." },
+  progress: { title: "Progress", emoji: "📈", summary: "A **track** is a goal each player can work toward. Try **Add track** for a goal of 5 articles. Use **Add** to give a player 1 more article or **Set** to enter their exact total.\n**/rp → Progress → Board** shows how many players reached each public goal." },
   recap: { title: "Recaps", emoji: "📜", summary: "Manage maps, run recap events, and configure level thresholds." },
   registration: { title: "Registration", emoji: "📝", summary: "Review applications, manage nations and capacity, and configure registration." },
   rules: { title: "Rules", emoji: "📖", summary: "Edit rule pages, set their visibility and order, and publish the rules panel." },
@@ -58,7 +58,7 @@ const PLAYER_SUMMARIES = {
   live_map: "View the current WW3 map, legend and previous revisions.",
   points: "View the leaderboard and check your points and wins.",
   profile: "View profiles, edit your bio and visibility, and write diary entries.",
-  progress: "Check the current RP day, your own progress and timeline, or public tracks.",
+  progress: "**RP progress** shows the game day. A **track** is a personal goal, like writing 5 articles. **View** shows your total, **Timeline** shows your notes, and **Board** counts players who reached each public goal.",
   recap: "Browse published maps and check player levels.",
   registration: "Apply for a nation or RP character and check your application status.",
   rules: "Read published RP rules and mechanics and browse scenario characters.",
@@ -212,7 +212,7 @@ function actionPreview(command, data) {
   return (command.options ?? []).flatMap((option) => {
     const input = data.get(option.name);
     if (!input) return [];
-    const value = option.choices?.find((choice) => choice.value === input.value)?.name
+    const value = input.display ?? option.choices?.find((choice) => choice.value === input.value)?.name
       ?? input.user?.username
       ?? input.role?.name
       ?? input.channel?.name
@@ -221,7 +221,7 @@ function actionPreview(command, data) {
     if (value === undefined) return [];
     const text = String(value).replace(/\s+/g, " ");
     const preview = text.length > 120 ? `${text.slice(0, 119)}…` : text;
-    return [`**${labelFor(option.name)}** · ${escapeMarkdown(preview)}`];
+    return [`**${option.name === "button_id" ? "Button" : labelFor(option.name)}** · ${escapeMarkdown(preview)}`];
   });
 }
 
@@ -351,7 +351,7 @@ class CommandMenu {
     await requireCommandAccess(interaction, command.permission);
     if (!command.options?.length) {
       const browsing = { articles: ["give_points"], registration: ["pending", "approve"], trade: ["mine", "cancel", "review"], war: ["review"], profile: ["participant_diaries"],
-        session: ["configure_character", "character_applications"] };
+        session: ["configure_character", "character_applications"], progress: ["track_add", "track_list"] };
       if ((this.mode === "player" && command.name !== "cancel") || browsing[group.commandGroup.name]?.includes(command.name) || command.name === "create_rp") {
         const guild = this.bot.guilds.cache.get(String(interaction.guild_id));
         await this.bot.runCommand(interaction, group, command, guild, () => undefined);
@@ -360,7 +360,19 @@ class CommandMenu {
       await this.confirm(interaction, group, command, new Map());
       return;
     }
+    if (!initial.size && group.cog.pickTarget &&
+        command.options.some(({ name }) => ["panel", "button_id", "track"].includes(name))) {
+      return group.cog.pickTarget(interaction, command, actionName(command.name),
+        (click, selection) => this.openAction(click, group, command, selection));
+    }
     const options = command.options.filter(({ name }) => !initial.has(name));
+    if (!options.length) {
+      if (actionButton(command.name).style === ButtonStyle.Danger) {
+        return this.confirm(interaction, group, command, initial);
+      }
+      const guild = this.bot.guilds.cache.get(String(interaction.guild_id));
+      return this.bot.runCommand(interaction, group, command, guild, (name) => initial.get(name));
+    }
     await interaction.response.send_modal(new CommandActionModal({ ...command, options }, async (submit, fields) => {
       if (!this.owns(submit)) return;
       await requireCommandAccess(submit, command.permission);

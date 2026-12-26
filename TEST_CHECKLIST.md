@@ -7,7 +7,7 @@ Run `npm test` to check command registration data, button routing, events, timer
 ## 2. Live setup
 
 1. Copy `.env.example` to `.env`, set `DISCORD_TOKEN`, and set `DEV_GUILD_ID` to your test server.
-2. In the Developer Portal, enable the **Server Members** intent.
+2. In the Developer Portal, enable **Server Members Intent** and **Message Content Intent**.
 3. Give a test account the Neutral Admin role. In a test guild with a different role ID, select it through **Admin → Server Settings → Neutral role**.
 4. Run `npm start`. Check the log for the bot account and its server count.
 
@@ -21,6 +21,9 @@ Run `npm test` to check command registration data, button routing, events, timer
 
 ## 4. Persistent buttons (the important part)
 
+- [ ] Open a court-martial ticket and a diplomacy request. Restart the bot and check each ticket has one **Close ticket** button. A player gets a private refusal. A Neutral Admin can close the court-martial immediately and the diplomacy ticket after the decision.
+- [ ] Verify the private transcript links, thread locks, and files in **#court-martial-transcripts** and **#diplomacy-transcripts**. Confirm players cannot see the transcript channels.
+- [ ] Press **Close ticket** on a pending application and an open trade. Confirm both stay open. Decide the application and complete the trade, then check **#application-transcripts** and **#trade-transcripts** for the corresponding files.
 - [ ] Post a war request. Click **Approve** / **Deny** labels read correctly.
 - [ ] Restart the bot. Click the same review button again: it still responds (and refuses an already-decided item).
 - [ ] Post a trade offer with several items. Confirm Neutral Admins receive the notice and can see the terms under **Admin → Trades → Review**. Restart and have the recipient accept. The trade completes immediately.
@@ -41,6 +44,9 @@ Run `npm test` to check command registration data, button routing, events, timer
 
 ## 7. Modals and layouts
 
+- [ ] Open **Panels → Settings**, change the name and banner, and verify the existing post updates. Try clearing the banner and check that a custom home page heading stays intact.
+- [ ] Use **Edit button**, **Set button** and **Delete button** on a test panel. Select the page and button by name, including a hidden button. Verify that deletion asks for confirmation.
+- [ ] Add a public track with a goal of 5 using **Admin → Progress**. Record 3 for a player and check their private **View**. Record 2 more and check that **Board** counts one completion. Verify that a surprise track hides its numbers.
 - [ ] `/rp → Trades → Offer`, `/rp → Profiles → Bio`, `/rp → Profiles → Diary add`, `/admin → Points → Settings`, `/admin → Recaps → Add map` open forms and save.
 - [ ] Components V2 panels render: banner, progress bar, buttons, footer.
 - [ ] `/rp → Profiles → View` on a hidden profile is visible only to its owner and admins.

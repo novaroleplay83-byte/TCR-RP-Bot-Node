@@ -1,5 +1,6 @@
 import * as theme from "../core/theme.js";
 import { ChannelType } from "discord.js";
+import { closeTicketRow } from "../ui/tickets_ui.js";
 import {
   IndexError,
   KeyError,
@@ -557,6 +558,7 @@ export class War extends commands.GroupCog {
       const view = await this.review_view(row, status_line);
       if (row.panel_id) {
         const thread = await this.procedureThread(row.guild_id, id);
+        view.add_item(closeTicketRow());
         await thread?.messages.edit(String(row.review_message_id), this.bot.components.payload({ view }));
         return;
       }

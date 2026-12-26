@@ -1,4 +1,6 @@
 import * as theme from "../core/theme.js";
+import { requireCommandAccess } from "../core/perms.js";
+import { SessionForm } from "./session_ui.js";
 import {
   asText,
   contains,
@@ -43,53 +45,27 @@ export function _yes(raw, default_) {
   return contains(["yes", "y", "true", "1", "on"], s);
 }
 
-/** Create (row None) or edit a track. Flags are typed as yes/no to keep the form simple. */
-export class TrackModal extends ui.Modal {
+export class TrackModal extends SessionForm {
   constructor(cog, key, row = null) {
-    super({ title: slice(`Track: ${asText(key)}`, 0, 45) });
-    [this.cog, this.key, this.row] = [cog, key, row];
-    this.f_name = new ui.TextInput({
-      label: "Name",
-      max_length: 100,
-      default: hasValue(row) ? row["name"] : key,
+    const fields = [
+      { key: "name", label: "Track name", description: "What are players working toward? For example, Articles.",
+        short: true, required: true, max: 100, value: row?.name ?? key },
+      { key: "goal", label: "Goal per player", description: "Enter 5 if each player needs to write five articles.",
+        short: true, required: true, max: 7, value: row ? String(row.goal) : "" },
+      { key: "description", label: "What counts toward this goal?", max: 500, value: row?.description },
+      { key: "flags", type: "choice", label: "Visibility and timeline", multiple: true, options: [
+        { label: "Public", value: "public", description: "List the track on the Board.", default: row ? Boolean(row.public) : true },
+        { label: "Surprise", value: "surprise", description: "Hide the goal and completion count on the Board.", default: Boolean(row?.surprise) },
+        { label: "Auto-join", value: "auto_join", description: "Add a timeline note when a nation application is approved.", default: Boolean(row?.auto_join) },
+      ] },
+    ];
+    if (!row) fields.unshift({ key: "key", label: "Short key", description: "For example, articles. Use letters, numbers, hyphens or underscores.",
+      short: true, required: true, max: 32, value: key });
+    super(row ? `Edit track · ${key}` : "Add track", fields, async (interaction, values) => {
+      await requireCommandAccess(interaction, "staff");
+      await guarded(interaction, () => cog.save_track(interaction, row?.key ?? values.key,
+        values.name, values.description, values.goal, values.flags, row));
     });
-    this.f_desc = new ui.TextInput({
-      label: "Description",
-      style: discord.TextStyle.paragraph,
-      max_length: 500,
-      required: false,
-      default: hasValue(row) ? row["description"] : null,
-    });
-    this.f_goal = new ui.TextInput({
-      label: "Goal (whole number)",
-      max_length: 7,
-      default: hasValue(row) ? asText(row["goal"]) : "100",
-    });
-    this.f_flags = new ui.TextInput({
-      label: "Surprise | Public | Auto-join (yes/no)",
-      max_length: 60,
-      required: false,
-      default: hasValue(row)
-        ? `${asText(hasValue(row) && hasValue(row["surprise"]) ? "yes" : "no")} | ${asText(!hasValue(row) || hasValue(row["public"]) ? "yes" : "no")} | ${asText(hasValue(row) && hasValue(row["auto_join"]) ? "yes" : "no")}`
-        : "no | yes | no",
-    });
-    for (const f of [this.f_name, this.f_desc, this.f_goal, this.f_flags]) {
-      this.add_item(f);
-    }
-  }
-  async on_submit(interaction) {
-    const run = async () => {
-      await this.cog.save_track(
-        interaction,
-        this.key,
-        this.f_name.value,
-        this.f_desc.value,
-        this.f_goal.value,
-        this.f_flags.value,
-        this.row,
-      );
-    };
-    await guarded(interaction, run);
   }
 }
 
@@ -115,6 +91,7 @@ export class TextModal extends ui.Modal {
 }
 
 export function parse_flags(raw) {
+  if (Array.isArray(raw)) return ["surprise", "public", "auto_join"].map((flag) => raw.includes(flag));
   const [surprise, public_, autoJoin] = (raw ?? "").split("|");
   return [_yes(surprise, false), _yes(public_, true), _yes(autoJoin, false)];
 }

@@ -9,6 +9,7 @@ import {
 import { member } from "../runtime/discord.js";
 import { now } from "../runtime/values.js";
 import { ReviewButton } from "../ui/registration_ui.js";
+import { closeTicketRow } from "../ui/tickets_ui.js";
 
 const BOT_PERMISSIONS = [...THREAD_BOT_ACCESS, PermissionFlagsBits.EmbedLinks];
 
@@ -264,7 +265,8 @@ export class ApplicationReview {
       new ReviewButton("a", id, await this.registration.t(guildId, "approve_button"), "✅").toJSON(),
       new ReviewButton("d", id, await this.registration.t(guildId, "deny_button"), "❌").toJSON(),
     ] : [];
-    return { embeds: [embed], components: buttons.length ? [{ type: 1, components: buttons }] : [], allowedMentions: { parse: [], repliedUser: false } };
+    const components = buttons.length ? [{ type: 1, components: buttons }, closeTicketRow().toJSON()] : [];
+    return { embeds: [embed], components, allowedMentions: { parse: [], repliedUser: false } };
   }
 
   async close(guild, request) {

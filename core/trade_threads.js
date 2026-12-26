@@ -8,6 +8,7 @@ import {
 import { member } from "../runtime/discord.js";
 import { now } from "../runtime/values.js";
 import { TradeButton } from "../ui/trades_ui.js";
+import { closeTicketRow } from "../ui/tickets_ui.js";
 
 const threadName = (id) => `Trade offer #${id}`;
 
@@ -145,10 +146,13 @@ export class TradeThreads {
 
   async postOffer(thread, offer) {
     if (offer.message_id && offer.status === "open") return;
-    const payload = async (notify = false) => this.bot.components.payload({
-      view: await this.trades._offer_view(offer, { notify }),
-      allowed_mentions: notify ? { ...NO_MENTIONS, users: [String(offer.recipient_id)] } : NO_MENTIONS,
-    });
+    const payload = async (notify = false) => {
+      const view = await this.trades._offer_view(offer, { notify });
+      if (offer.status === "open") view.add_item(closeTicketRow());
+      return this.bot.components.payload({
+        view, allowed_mentions: notify ? { ...NO_MENTIONS, users: [String(offer.recipient_id)] } : NO_MENTIONS,
+      });
+    };
     if (offer.message_id) {
       try {
         await thread.messages.edit(String(offer.message_id), await payload());

@@ -1,7 +1,6 @@
 import * as theme from "./theme.js";
-import { ChannelType, PermissionFlagsBits } from "discord.js";
+import { ChannelType, PermissionFlagsBits, escapeMarkdown } from "discord.js";
 import {
-  AttributeError,
   ValueError,
   asText,
   contains,
@@ -115,7 +114,7 @@ export function check_url(url) {
   if (!hasValue(url)) {
     return null;
   }
-  if (!hasValue(matchStart("^https?://\\S+$", url))) {
+  if (!/^https?:\/\/\S+$/i.test(url) || !URL.canParse(url)) {
     throw new PanelError("URLs must start with http:// or https://");
   }
   return url;
@@ -234,15 +233,22 @@ export class PanelStore {
     if (unknown.length) {
       throw new ValueError(`Unknown panel fields: ${unknown.join(", ")}`);
     }
-    if (!hasValue(await this.get_panel(guild_id, key))) {
+    const panel = await this.get_panel(guild_id, key);
+    if (!panel) {
       throw new PanelError(`Panel \`${asText(key)}\` not found.`);
     }
     if (keys.length) {
       const sets = keys.map((field) => `${field} = ?`).join(", ");
-      this.db.execute(
-        `UPDATE panels SET ${asText(sets)} WHERE guild_id = ? AND key = ?`,
-        [...Object.values(fields), guild_id, key],
-      );
+      this.db.transaction(() => {
+        this.db.execute(`UPDATE panels SET ${sets} WHERE guild_id = ? AND id = ?`, [...Object.values(fields), guild_id, panel.id]);
+        // Generated home pages inherit the panel name. Preserve a separately edited heading.
+        if (fields.title && fields.title !== panel.title) {
+          this.db.execute(
+            "UPDATE panel_pages SET title = ? WHERE panel_id = ? AND key = ? AND title IN (?, ?)",
+            [escapeMarkdown(fields.title), panel.id, panel.home_page, panel.title, escapeMarkdown(panel.title)],
+          );
+        }
+      });
     }
   }
   async delete_panel(guild_id, key) {
@@ -529,6 +535,7 @@ export class PanelStore {
     if (!hasValue(row) || row["guild_id"] !== guild_id) {
       throw new PanelError(`Button #${asText(button_id)} not found.`);
     }
+    if (contains(fields, "label")) fields.label = fields.label.trim();
     if (contains(fields, "emoji")) {
       fields["emoji"] = check_emoji(fields["emoji"]);
     }
@@ -540,6 +547,9 @@ export class PanelStore {
         `Action must be one of: ${asText([...iterable(ACTIONS)].join(", "))}.`,
       );
     }
+    const updated = { ...row, ...fields };
+    if (!updated.label && !updated.emoji) throw new PanelError("A button needs a label or an emoji.");
+    if (updated.action === "text" && !updated.text?.trim()) throw new PanelError("A text button needs some text.");
     for (const flag of ["visible", "ephemeral"]) {
       if (contains(fields, flag)) {
         fields[flag] = integer(hasValue(fields[flag]));
@@ -1011,8 +1021,12 @@ export class PanelEngine {
     }
     const buttons = await this.store.list_buttons(page["id"], true);
     const emptyCharacterSection = page.key === ROLE_PLAY_CHARACTERS_PAGE && !buttons.length;
+    let title = page.title;
+    if (page.key === panel.home_page && panel.title && title !== panel.title && title !== escapeMarkdown(panel.title)) {
+      title = [escapeMarkdown(panel.title), title].filter(Boolean).join("\n### ");
+    }
     return this._compose(panel, {
-      title: page["title"],
+      title,
       body: page["body"] || (emptyCharacterSection ? "No characters have been added yet." : ""),
       progress: page.key === panel.home_page ? this.bot.get_cog("Clock")?.panelProgress(panel) : null,
       image_url: page["image_url"],
@@ -1179,7 +1193,7 @@ export class PanelEngine {
         await msg.edit({ view: await this.build_view(guild, null, panel_key) });
         updated += 1;
       } catch (error) {
-        if (isInstance(error, [discord.NotFound, AttributeError]) ||
+        if (isInstance(error, discord.NotFound) ||
           (dropForbidden && isInstance(error, discord.Forbidden))) {
           this.db.execute("DELETE FROM panel_messages WHERE id = ?", [r["id"]]);
           dropped += 1;

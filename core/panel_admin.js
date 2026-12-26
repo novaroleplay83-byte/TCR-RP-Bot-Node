@@ -1,4 +1,6 @@
 import * as theme from "./theme.js";
+import { escapeMarkdown } from "discord.js";
+import { sessionButton, sessionView } from "../ui/session_ui.js";
 import {
   PanelError,
   check_key,
@@ -64,6 +66,7 @@ export class PageModal extends ui.Modal {
     }
   }
   async on_submit(interaction) {
+    await this.cog.interaction_check(interaction);
     const store = this.cog.engine.store;
     try {
       if (hasValue(this.creating)) {
@@ -89,12 +92,7 @@ export class PageModal extends ui.Modal {
         throw error;
       }
     }
-    await interaction.response.send_message(
-      _ok(
-        `Page \`${asText(this.panel)}/${asText(this.key)}\` saved. Use \`/admin → Panels → Refresh\` to update posted copies.`,
-      ),
-      { ephemeral: true },
-    );
+    await this.cog.saved(interaction, this.panel, `Page \`${this.key}\` saved.`);
   }
 }
 
@@ -134,7 +132,7 @@ export class ButtonModal extends ui.Modal {
       default: hasValue(row) ? row["style"] : "secondary",
     });
     this.f_action = new ui.TextInput({
-      label: "Action: page:key | text | link:URL | event:name | provider:name",
+      label: row ? "Action (keep this for the same behavior)" : "Action (e.g. page:home, text or link:URL)",
       max_length: 200,
       default: action || "page:home",
     });
@@ -156,7 +154,8 @@ export class ButtonModal extends ui.Modal {
     }
   }
   async on_submit(interaction) {
-    let action, common, msg, new_id, target;
+    await this.cog.interaction_check(interaction);
+    let action, common, msg, target;
     const store = this.cog.engine.store;
     try {
       [action, target] = parse_action(this.f_action.value);
@@ -169,18 +168,18 @@ export class ButtonModal extends ui.Modal {
         text: this.f_text.value || null,
       };
       if (this.button_id === null) {
-        new_id = await store.add_button(
+        await store.add_button(
           interaction.guild_id,
           this.panel,
           this.page,
           { ...common },
         );
-        msg = `Button #${asText(new_id)} added to \`${asText(this.panel)}/${asText(this.page)}\`.`;
+        msg = `Button added to \`${this.page}\`.`;
       } else {
         await store.update_button(interaction.guild_id, this.button_id, {
           ...common,
         });
-        msg = `Button #${asText(this.button_id)} updated.`;
+        msg = "Button updated.";
       }
     } catch (error) {
       if (isInstance(error, PanelError)) {
@@ -192,25 +191,23 @@ export class ButtonModal extends ui.Modal {
         throw error;
       }
     }
-    await interaction.response.send_message(
-      _ok(msg + " Use `/admin → Panels → Refresh` to update posted copies."),
-      { ephemeral: true },
-    );
+    await this.cog.saved(interaction, this.panel, msg);
   }
 }
 
 export class SettingsModal extends ui.Modal {
   constructor(cog, row) {
-    super({ title: "Panel settings" });
+    super({ title: `Panel settings · ${row.key}` });
     [this.cog, this.key] = [cog, row["key"]];
+    this.panelId = row.id;
     this.f_title = new ui.TextInput({
-      label: "Title",
+      label: "Panel name",
       max_length: 100,
       required: false,
       default: row["title"],
     });
     this.f_banner = new ui.TextInput({
-      label: "Banner image URL",
+      label: "Banner image URL (clear to remove)",
       required: false,
       default: row["banner_url"],
     });
@@ -241,21 +238,22 @@ export class SettingsModal extends ui.Modal {
     }
   }
   async on_submit(interaction) {
+    await this.cog.interaction_check(interaction);
     let home, panel;
     const store = this.cog.engine.store;
     try {
       panel = await store.get_panel(interaction.guild_id, this.key);
+      if (panel?.id !== this.panelId) throw new PanelError("This panel has changed. Reopen Settings.");
       home = check_key(this.f_home.value, "home page key");
-      if (
-        !hasValue(panel) ||
-        !hasValue(await store.get_page(panel["id"], home))
-      ) {
+      const page = await store.get_page(panel.id, home);
+      if (!page) {
         throw new PanelError(
           `Page \`${asText(home)}\` does not exist in \`${asText(this.key)}\`.`,
         );
       }
+      if (!page.visible) throw new PanelError("Choose a visible home page or make that page visible first.");
       await store.update_panel(interaction.guild_id, this.key, {
-        title: this.f_title.value,
+        title: this.f_title.value.trim(),
         banner_url: check_url(this.f_banner.value),
         accent: parse_accent(this.f_accent.value),
         footer: this.f_footer.value || null,
@@ -271,10 +269,7 @@ export class SettingsModal extends ui.Modal {
         throw error;
       }
     }
-    await interaction.response.send_message(
-      _ok(`Panel \`${asText(this.key)}\` settings saved.`),
-      { ephemeral: true },
-    );
+    await this.cog.saved(interaction, this.key, `Panel \`${this.key}\` settings saved.`);
   }
 }
 
@@ -299,7 +294,7 @@ export class PanelAdmin extends commands.GroupCog {
     },
     {
       name: "settings",
-      description: "Edit banner, color, footer, home page",
+      description: "Edit the panel name, banner, color, footer and home page",
       method: "settings",
       permission: "staff",
       options: [
@@ -474,7 +469,7 @@ export class PanelAdmin extends commands.GroupCog {
     },
     {
       name: "button_edit",
-      description: "Edit a button by id (see /admin → Panels → Buttons)",
+      description: "Choose a button by name and edit its label, style or action",
       method: "button_edit",
       permission: "staff",
       options: [{ name: "button_id", type: "Integer", required: true }],
@@ -493,7 +488,7 @@ export class PanelAdmin extends commands.GroupCog {
     },
     {
       name: "button_delete",
-      description: "Delete a button by id",
+      description: "Remove the selected button from this page",
       method: "button_delete",
       permission: "staff",
       options: [{ name: "button_id", type: "Integer", required: true }],
@@ -555,6 +550,94 @@ export class PanelAdmin extends commands.GroupCog {
   }
   async interaction_check(interaction) {
     return await staff_only().predicate(interaction);
+  }
+  async saved(interaction, key, message) {
+    const count = this.bot.db.fetchval(
+      "SELECT COUNT(*) FROM panel_messages m JOIN panels p ON p.id = m.panel_id WHERE p.guild_id = ? AND p.key = ?",
+      [interaction.guild_id, key],
+    );
+    if (!count) return interaction.response.send_message(_ok(message), { ephemeral: true });
+    await interaction.response.defer({ ephemeral: true });
+    let result;
+    try {
+      const [updated, deleted] = await this.engine.refresh(interaction.guild, key, { dropForbidden: false });
+      result = `Updated ${updated} of ${count} posted copies.`;
+      if (deleted) result += ` Removed ${deleted} deleted messages from the list.`;
+      if (updated + deleted < count) result += " Check channel permissions and use **Panels → Refresh** to retry.";
+    } catch (error) {
+      console.warn("Panel %s saved but refresh failed: %s", key, error.message);
+      result = "Could not update the posted panel. Check the panel and channel permissions, then use **Panels → Refresh**.";
+    }
+    await interaction.followup.send(_ok(message) + " " + result, { ephemeral: true });
+  }
+
+  buttonPanel(guildId, buttonId) {
+    return this.bot.db.fetchval(
+      `SELECT p.key FROM panels p JOIN panel_pages page ON page.panel_id = p.id
+       JOIN panel_buttons b ON b.page_id = page.id WHERE p.guild_id = ? AND b.id = ?`, [guildId, buttonId],
+    );
+  }
+
+  async pickTarget(interaction, command, title, done) {
+    const store = this.engine.store;
+    const gid = interaction.guild_id;
+    const panels = await store.list_panels(gid);
+    if (!panels.length) {
+      return interaction.response.send_message("No panels yet. Use **Panels → Create** or **RP Setup → Create new RP** first.", { ephemeral: true });
+    }
+    const needsButton = command.options.some(({ name }) => name === "button_id");
+    const needsPage = needsButton || command.options.some(({ name }) => name === "page");
+    const name = (row) => row.title || row.key;
+    const show = async (current, panel = null, page = null, offset = 0) => {
+      const rows = page ? await store.list_buttons(page.id) : panel ? await store.list_pages(panel.id) : panels;
+      const kind = page ? "button" : panel ? "page" : "panel";
+      const path = [panel, page].filter(Boolean).map((row) => escapeMarkdown(name(row))).join(" → ");
+      const visible = rows.slice(offset, offset + 25);
+      const controls = [];
+      if (visible.length) {
+        const select = new ui.Select({
+          placeholder: `Choose a ${kind}`, min_values: 1, max_values: 1,
+          options: visible.map((row, index) => ({
+            label: (page ? row.label || row.emoji || "Unnamed button" : name(row)).slice(0, 100),
+            value: String(row.id),
+            description: (page
+              ? `${offset + index + 1} · ${row.visible ? "" : "Hidden · "}${row.action} ${row.target || ""}`
+              : `${row.key}${row.visible === 0 ? " · Hidden" : ""}${panel?.home_page === row.key ? " · Home" : ""}`
+            ).slice(0, 100),
+          })),
+        });
+        select.callback = async (click, [id]) => {
+          const row = visible.find((item) => String(item.id) === id);
+          if (!row) throw new app_commands.CheckFailure("Choose an item from this menu.");
+          if (!panel && needsPage) return show(click, row);
+          if (panel && !page && needsButton) return show(click, panel, row);
+          const selection = new Map();
+          if (page) {
+            selection.set("button_id", { value: row.id, display: [name(panel), name(page), row.label || row.emoji].join(" → ") });
+          } else {
+            selection.set("panel", { value: (panel ?? row).key });
+            if (panel) selection.set("page", { value: row.key });
+          }
+          await done(click, selection);
+        };
+        controls.push([select]);
+      }
+      const navigation = [];
+      if (page || (panel && panels.length > 1)) navigation.push(sessionButton("Back", (click) => show(click, page ? panel : null)));
+      if (offset) navigation.push(sessionButton("Previous", (click) => show(click, panel, page, offset - 25)));
+      if (offset + 25 < rows.length) navigation.push(sessionButton("Next", (click) => show(click, panel, page, offset + 25)));
+      if (navigation.length) controls.push(navigation);
+      const prompt = visible.length ? `Choose a ${kind}.` : `No ${kind}s here yet.`;
+      const view = sessionView(title, [path, prompt].filter(Boolean).join("\n"), { rows: controls });
+      view.interaction_check = (click) => click.guild_id === gid && click.user.id === interaction.user.id && this.interaction_check(click);
+      if (current === interaction) await current.response.send_message({ view, ephemeral: true });
+      else await current.response.edit_message({ view });
+    };
+    if (panels.length === 1) {
+      if (needsPage) return show(interaction, panels[0]);
+      return done(interaction, new Map([["panel", { value: panels[0].key }]]));
+    }
+    return show(interaction);
   }
   async ac_panel(interaction, current) {
     const rows = await this.engine.store.list_panels(interaction.guild_id);
@@ -681,7 +764,7 @@ export class PanelAdmin extends commands.GroupCog {
     let dropped, updated;
     await interaction.response.defer({ ephemeral: true });
     try {
-      [updated, dropped] = await this.engine.refresh(interaction.guild, panel);
+      [updated, dropped] = await this.engine.refresh(interaction.guild, panel, { dropForbidden: false });
     } catch (error) {
       if (isInstance(error, PanelError)) {
         const e = error;
@@ -783,9 +866,7 @@ export class PanelAdmin extends commands.GroupCog {
         throw error;
       }
     }
-    await interaction.response.send_message(_ok("Page updated."), {
-      ephemeral: true,
-    });
+    await this.saved(interaction, panel, "Page updated.");
   }
   async page_delete(interaction, panel, page) {
     let ok;
@@ -805,10 +886,8 @@ export class PanelAdmin extends commands.GroupCog {
         throw error;
       }
     }
-    await interaction.response.send_message(
-      hasValue(ok) ? _ok("Deleted.") : "Page not found.",
-      { ephemeral: true },
-    );
+    if (!ok) return interaction.response.send_message("Page not found.", { ephemeral: true });
+    await this.saved(interaction, panel, "Page deleted.");
   }
   async button_add(interaction, panel, page) {
     await interaction.response.send_modal(new ButtonModal(this, panel, page));
@@ -821,7 +900,7 @@ export class PanelAdmin extends commands.GroupCog {
       });
     }
     await interaction.response.send_modal(
-      new ButtonModal(this, undefined, undefined, button_id, row),
+      new ButtonModal(this, this.buttonPanel(interaction.guild_id, button_id), undefined, button_id, row),
     );
   }
   async button_set(
@@ -858,19 +937,16 @@ export class PanelAdmin extends commands.GroupCog {
         throw error;
       }
     }
-    await interaction.response.send_message(_ok("Button updated."), {
-      ephemeral: true,
-    });
+    await this.saved(interaction, this.buttonPanel(interaction.guild_id, button_id), "Button updated.");
   }
   async button_delete(interaction, button_id) {
+    const panel = this.buttonPanel(interaction.guild_id, button_id);
     const ok = await this.engine.store.delete_button(
       interaction.guild_id,
       button_id,
     );
-    await interaction.response.send_message(
-      hasValue(ok) ? _ok("Deleted.") : "Button not found.",
-      { ephemeral: true },
-    );
+    if (!ok) return interaction.response.send_message("Button not found.", { ephemeral: true });
+    await this.saved(interaction, panel, "Button deleted.");
   }
   async buttons(interaction, panel, page) {
     const p = await this.engine.store.get_panel(interaction.guild_id, panel);

@@ -15,7 +15,6 @@ import {
   isInstance,
   iterable,
   largest,
-  matchStart,
   now as unixTime,
   slice,
 } from "../runtime/values.js";
@@ -30,7 +29,7 @@ import {
 } from "../ui/progress_ui.js";
 import { commands } from "../runtime/discord.js";
 import { discord } from "../runtime/discord.js";
-import { sessionButton, sessionView } from "../ui/session_ui.js";
+import { SessionForm, sessionButton, sessionView } from "../ui/session_ui.js";
 
 import { ui } from "../runtime/discord.js";
 
@@ -40,7 +39,7 @@ import { ui } from "../runtime/discord.js";
  * COMMANDS (group /progress)
  *   Players : view [track]     - ephemeral FULL view: exact numbers, milestones, your timeline
  *             timeline [track] - ephemeral timeline (public entries; staff-only entries hidden)
- *   Staff   : track_add <key>  - form: name, description, goal, flags
+ *   Staff   : track_add        - form for the key, name, goal, description and options
  *             track_edit <track>, track_delete <track>, track_list
  *             add <track> <user> <amount> [note] [secret]   - change a player's value
  *             set <track> <user> <amount>                    - set a player's value exactly
@@ -134,15 +133,14 @@ export class Progress extends commands.GroupCog {
     },
     {
       name: "board",
-      description: "Public tracks (surprise tracks stay hidden)",
+      description: "See how many players reached each public goal. Surprise totals stay hidden.",
       method: "board",
     },
     {
       name: "track_add",
-      description: "Create a track (opens a form) (staff)",
+      description: "Give this goal a name and target. For example, choose Articles with a goal of 5.",
       method: "track_add",
       permission: "staff",
-      options: [{ name: "key", type: "String", required: true }],
     },
     {
       name: "track_edit",
@@ -305,6 +303,39 @@ export class Progress extends commands.GroupCog {
     }
     return this.db.fetchall(sql + " ORDER BY id", [gid]);
   }
+  async pickTarget(interaction, command, title, done) {
+    const staff = Boolean(command.permission);
+    const rows = await this.tracks(interaction.guild_id, { public_only: !staff });
+    const controls = [];
+    if (rows.length) {
+      const select = new ui.Select({
+        placeholder: "Choose a track", min_values: 1, max_values: 1,
+        options: rows.map((row) => ({
+          label: row.name, value: row.key,
+          description: staff ? `${row.key} · Goal ${row.goal}${row.public ? "" : " · Private"}`
+            : row.surprise ? "Surprise track" : `Goal ${row.goal}`,
+        })),
+      });
+      select.callback = (click, [key]) => {
+        const row = rows.find((track) => track.key === key);
+        if (row) return done(click, new Map([["track", { value: key, display: row.name }]]));
+      };
+      controls.push([select]);
+    } else if (staff) {
+      return notice(interaction, "No tracks yet. Use **/admin → Progress → Add track** to create the first goal.");
+    }
+    if (!staff) {
+      // Preserve direct access by key without listing unlisted tracks.
+      controls.push([sessionButton("Enter a track key", (click) => click.response.send_modal(
+        new SessionForm(title, [{ key: "track", label: "Track key", max: 32, short: true, required: true }],
+          (submit, { track }) => done(submit, new Map([["track", { value: track }]]))),
+      ))]);
+    }
+    const prompt = rows.length ? command.description : await this.t(interaction.guild_id, "board_empty");
+    const view = sessionView(title, prompt, { rows: controls });
+    view.interaction_check = (click) => click.guild_id === interaction.guild_id && click.user.id === interaction.user.id;
+    await interaction.response.send_message({ view, ephemeral: true });
+  }
   async value_of(track_id, user_id) {
     return this.db.fetchval(
       "SELECT value FROM progress_values WHERE track_id = ? AND user_id = ?",
@@ -412,7 +443,7 @@ export class Progress extends commands.GroupCog {
     for (const tr of iterable(await this.tracks(gid, { public_only: true }))) {
       if (hasValue(tr["surprise"])) {
         lines.push(
-          `**${asText(tr["name"])}** - ${asText(await this.t(gid, "board_masked"))}`,
+          `**${tr.name}** · Surprise track · ${await this.t(gid, "board_masked")}`,
         );
       } else {
         done = this.db.fetchval(
@@ -421,16 +452,15 @@ export class Progress extends commands.GroupCog {
           0,
         );
         lines.push(
-          `**${asText(tr["name"])}** - ${asText(done)} reached the goal`,
+          `**${tr.name}** · Goal ${tr.goal} · ${done} ${done === 1 ? "player" : "players"} reached it`,
         );
       }
     }
     return new PageContent({
       title: await this.t(gid, "board_title"),
-      body: await (async (value) =>
-        hasValue(value) ? value : await this.t(gid, "board_empty"))(
-        [...iterable(lines)].join("\n"),
-      ),
+      body: lines.length
+        ? `Each track is a goal. This board counts players who reached it. Use **View** in **/rp → Progress** for your own total.\n\n${lines.join("\n")}`
+        : await this.t(gid, "board_empty"),
     });
   }
   /** Channel card: masked for surprise tracks, otherwise the group total only. */
@@ -586,33 +616,8 @@ ${asText(theme.EMOJI["timer"])} ${asText(await this.t(gid, "view_surprise_note")
 ${asText(page.body)}`,
     );
   }
-  async track_add(interaction, key) {
-    const gid = interaction.guild_id || 0;
-    const k = key.trim().toLowerCase();
-    if (!hasValue(matchStart(KEY_RE, k))) {
-      throw new ProgressError(await this.t(gid, "bad_key"));
-    }
-    const count = this.db.fetchval(
-      "SELECT COUNT(*) FROM progress_tracks WHERE guild_id = ?",
-      [gid],
-      0,
-    );
-    if (count >= MAX_TRACKS) {
-      throw new ProgressError(
-        await this.t(gid, "too_many_tracks", { max: MAX_TRACKS }),
-      );
-    }
-    if (
-      hasValue(
-        this.db.fetchone(
-          "SELECT id FROM progress_tracks WHERE guild_id = ? AND key = ?",
-          [gid, k],
-        ),
-      )
-    ) {
-      throw new ProgressError(await this.t(gid, "track_exists", { key: k }));
-    }
-    await interaction.response.send_modal(new TrackModal(this, k, null));
+  async track_add(interaction, key = "") {
+    await interaction.response.send_modal(new TrackModal(this, key));
   }
   async save_track(interaction, key, name, description, goal, flags, row) {
     let auto_join, goal_n, public_, surprise;
@@ -634,6 +639,14 @@ ${asText(page.body)}`,
       ? slice(name.trim(), 0, 100)
       : key;
     if (row === null) {
+      key = key.trim().toLowerCase();
+      if (!KEY_RE.test(key)) throw new ProgressError(await this.t(gid, "bad_key"));
+      if (this.db.fetchval("SELECT 1 FROM progress_tracks WHERE guild_id = ? AND key = ?", [gid, key])) {
+        throw new ProgressError(await this.t(gid, "track_exists", { key }));
+      }
+      if (this.db.fetchval("SELECT COUNT(*) FROM progress_tracks WHERE guild_id = ?", [gid]) >= MAX_TRACKS) {
+        throw new ProgressError(await this.t(gid, "too_many_tracks", { max: MAX_TRACKS }));
+      }
       this.db.execute(
         "INSERT INTO progress_tracks (guild_id, key, name, description, goal, surprise, public, auto_join) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [
@@ -648,7 +661,7 @@ ${asText(page.body)}`,
         ],
       );
     } else {
-      this.db.execute(
+      const changed = this.db.conn.execute(
         "UPDATE progress_tracks SET name=?, description=?, goal=?, surprise=?, public=?, auto_join=? WHERE id=? AND guild_id=?",
         [
           name,
@@ -661,6 +674,7 @@ ${asText(page.body)}`,
           gid,
         ],
       );
+      if (!changed.rowcount) throw new ProgressError(await this.t(gid, "track_not_found"));
     }
     await notice(interaction, await this.t(gid, "track_saved", { key }));
   }
@@ -696,8 +710,8 @@ ${asText(page.body)}`,
     );
     await notice(
       interaction,
-      [...iterable(lines)].join("\n") ||
-        "No tracks yet. Use `/admin → Progress → Add track`.",
+      "A track gives each player a goal. **Public** lists it on the Board. **Surprise** hides the numbers there. **Auto-join** adds a timeline note when a nation application is approved.\n\n" +
+        (lines.join("\n") || "No tracks yet. Use `/admin → Progress → Add track`."),
     );
   }
   async add(interaction, track, user, amount, note = null, secret = false) {
